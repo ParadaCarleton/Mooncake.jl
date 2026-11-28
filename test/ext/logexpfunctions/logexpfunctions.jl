@@ -228,10 +228,14 @@ end
         vector_logsumexp(s) = logsumexp([s, 2s - 1])
         static_logsumexp(s) = logsumexp(SVector(s, 2s - 1))
         expected = Mooncake.value_and_derivative!!(
-            Mooncake.build_frule(vector_logsumexp, t), (vector_logsumexp, Mooncake.NoTangent()), (t, one(T))
+            Mooncake.build_frule(vector_logsumexp, t),
+            (vector_logsumexp, Mooncake.NoTangent()),
+            (t, one(T)),
         )
         @test Mooncake.value_and_derivative!!(
-            Mooncake.build_frule(static_logsumexp, t), (static_logsumexp, Mooncake.NoTangent()), (t, one(T))
+            Mooncake.build_frule(static_logsumexp, t),
+            (static_logsumexp, Mooncake.NoTangent()),
+            (t, one(T)),
         ) == expected
     end
 end
