@@ -17,6 +17,12 @@ Order (steps 1-4 each fast-forward the one before; later steps merge into the br
 7. A merge of `shared-forward-rules` (6f300598, on chalk-lab `main` b00fb6a): a derived forward
    rule without per-call state is shared rather than copied. With step 3, a cache fetch shares one
    copy rebased to the fetching world (`shared_rule_at`), made on that world's first fetch.
+8. A merge of `lazy-zero-tangent-cache` (fork PR #6, f7375af): `zero_tangent` skips the aliasing
+   cache for arrays of isbits elements.
+9. 915bff0, on the branch directly: the `logsumexp` frule reads an isbits array (`SVector`) through
+   its tangent.
+10. A merge of chalk-lab `main` (v0.5.73, bed352b). It brings the `log1pexp` rule that works with
+    LogExpFunctions 1.0.6, which renamed `_log1pexp_thresholds`.
 
 Left out: `scopedvalue-zero-derivative` (#1346, one commit 1dc9f89, closed unmerged). A zero
 derivative for reading a `ScopedValue` is wrong whenever the scoped value depends on the input, so
