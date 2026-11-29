@@ -532,6 +532,11 @@ function modify_fwd_ad_stmts!(
         # Leave this node alone
     elseif isexpr(stmt, :pop_exception)
         # Leave this node alone
+    elseif isexpr(stmt, :the_exception)
+        # A caught exception carries no derivative.
+        exc_inst = CC.NewInstruction(get_ir(info.primal_ir, ssa))
+        exc_ssa = CC.insert_node!(dual_ir, ssa, exc_inst, ATTACH_BEFORE)
+        replace_call!(dual_ir, ssa, Expr(:call, zero_dual, exc_ssa))
     else
         msg = "Expressions of type `:$(stmt.head)` are not yet supported in forward mode"
         throw(ArgumentError(msg))
