@@ -417,7 +417,8 @@ end
 function modify_fwd_ad_stmts!(
     stmt::UpsilonNode, dual_ir::IRCode, ssa::SSAValue, captures::Vector{Any}, ::DualInfo
 )
-    if !(stmt.val isa Union{Argument,SSAValue})
+    # A try-entry upsilon of a variable undefined before the `try` carries no value.
+    if isdefined(stmt, :val) && !(stmt.val isa Union{Argument,SSAValue})
         stmt = UpsilonNode(uninit_dual(get_const_primal_value(stmt.val)))
     end
     set_stmt!(dual_ir, ssa, inc_args(stmt))
