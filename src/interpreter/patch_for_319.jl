@@ -43,6 +43,19 @@ CC.method_table(ip::BugPatchInterpreter) = CC.method_table(ip.interp)
 
 @static if VERSION < v"1.11.0"
     CC.get_world_counter(ip::BugPatchInterpreter) = CC.get_world_counter(ip.interp)
+
+    # Julia 1.10 irinterp folds a refined `UpsilonNode` or `PhiCNode` into a quoted copy of
+    # itself, which breaks forward mode through `try` blocks. Leave both nodes unrefined.
+    function CC.reprocess_instruction!(
+        ::BugPatchInterpreter,
+        ::Int,
+        ::Union{Int,Nothing},
+        ::Union{UpsilonNode,PhiCNode},
+        @nospecialize(typ),
+        ::CC.IRInterpretationState,
+    )
+        return false
+    end
 else
     CC.get_inference_world(ip::BugPatchInterpreter) = CC.get_inference_world(ip.interp)
     CC.cache_owner(ip::BugPatchInterpreter) = CC.cache_owner(ip.interp)

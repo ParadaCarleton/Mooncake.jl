@@ -11,6 +11,29 @@ function foo(x)
     return y
 end
 
+# `y` is undefined at `try` entry, so the try-entry `UpsilonNode` for `y` has no value.
+function undef_at_try_entry(x)
+    local y
+    try
+        y = 2x
+        x > 0 && error("")
+    catch
+    end
+    return y
+end
+
+# The catch block reads the caught exception through an `Expr(:the_exception)`.
+# Two exception types keep inference from folding the `isa` check.
+function read_caught_exception(x)
+    try
+        x > 0 && error("")
+        x < -10 && throw(DomainError(x))
+        return 2x
+    catch e
+        return e isa ErrorException ? 3x : 4x
+    end
+end
+
 # Helpers for the world-advance staleness test below (issue #1218).
 # `stale_fwd_lazy` uses LazyFRule; `stale_fwd_dyn` uses DynamicFRule.
 stale_fwd_inner(x) = Float32(x) * 2.0f0
@@ -127,6 +150,40 @@ stateful_fwd_outer(x) = stateful_fwd_mid(x)
         is_primitive = false
         mode = ForwardMode
         TestUtils.test_rule(rng, foo, 5.0; perf_flag, interface_only, is_primitive, mode)
+    end
+
+    @testset "try-entry upsilon without a value" begin
+        stmts = Mooncake.stmt(
+            only(Base.code_ircode(undef_at_try_entry, (Float64,)))[1].stmts
+        )
+        @test any(s -> s isa Core.UpsilonNode && !isdefined(s, :val), stmts)
+        @testset "$x" for x in (-1.0, 1.0)
+            TestUtils.test_rule(
+                StableRNG(123),
+                undef_at_try_entry,
+                x;
+                perf_flag=:none,
+                is_primitive=false,
+                mode=ForwardMode,
+            )
+        end
+    end
+
+    @testset "caught exception read in the catch block" begin
+        stmts = Mooncake.stmt(
+            only(Base.code_ircode(read_caught_exception, (Float64,)))[1].stmts
+        )
+        @test any(s -> Meta.isexpr(s, :the_exception), stmts)
+        @testset "$x" for x in (-1.0, 1.0)
+            TestUtils.test_rule(
+                StableRNG(123),
+                read_caught_exception,
+                x;
+                perf_flag=:none,
+                is_primitive=false,
+                mode=ForwardMode,
+            )
+        end
     end
 
     @testset "capture in ReturnNode regression test" begin

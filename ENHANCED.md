@@ -23,6 +23,9 @@ Order (steps 1-4 each fast-forward the one before; later steps merge into the br
    its tangent.
 10. A merge of chalk-lab `main` (v0.5.73, bed352b). It brings the `log1pexp` rule that works with
     LogExpFunctions 1.0.6, which renamed `_log1pexp_thresholds`.
+11. A merge of `upsilon-undef` (fork PR #9): forward mode through `try` blocks. It keeps a
+    try-entry `UpsilonNode` without a value (56ddb29), reads `Expr(:the_exception)` with a zero
+    tangent (d9ce1d9), and stops Julia 1.10 irinterp folding upsilons and PhiC nodes (bcbb6c1).
 
 Left out: `scopedvalue-zero-derivative` (#1346, one commit 1dc9f89, closed unmerged). A zero
 derivative for reading a `ScopedValue` is wrong whenever the scoped value depends on the input, so

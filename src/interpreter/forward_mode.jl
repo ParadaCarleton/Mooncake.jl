@@ -417,7 +417,8 @@ end
 function modify_fwd_ad_stmts!(
     stmt::UpsilonNode, dual_ir::IRCode, ssa::SSAValue, captures::Vector{Any}, ::DualInfo
 )
-    if !(stmt.val isa Union{Argument,SSAValue})
+    # A try-entry upsilon of a variable undefined before the `try` carries no value.
+    if isdefined(stmt, :val) && !(stmt.val isa Union{Argument,SSAValue})
         stmt = UpsilonNode(uninit_dual(get_const_primal_value(stmt.val)))
     end
     set_stmt!(dual_ir, ssa, inc_args(stmt))
@@ -531,6 +532,11 @@ function modify_fwd_ad_stmts!(
         # Leave this node alone
     elseif isexpr(stmt, :pop_exception)
         # Leave this node alone
+    elseif isexpr(stmt, :the_exception)
+        # A caught exception carries no derivative.
+        exc_inst = CC.NewInstruction(get_ir(info.primal_ir, ssa))
+        exc_ssa = CC.insert_node!(dual_ir, ssa, exc_inst, ATTACH_BEFORE)
+        replace_call!(dual_ir, ssa, Expr(:call, zero_dual, exc_ssa))
     else
         msg = "Expressions of type `:$(stmt.head)` are not yet supported in forward mode"
         throw(ArgumentError(msg))
