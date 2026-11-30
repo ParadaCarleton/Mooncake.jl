@@ -602,12 +602,7 @@ it on `args` and put it back. A shared rule goes back before the call, for recur
 """
 @noinline function _call_owned!(rule::LazyFRule{sig,Trule}, built, args) where {sig,Trule}
     if built === nothing || !(@atomicreplace rule.rule built => nothing).success
-        # Build at the world `Trule` was predicted at, where `mi`'s inferred return type
-        # matches `Trule` (#1218).
-        interp = get_interpreter(ForwardMode, rule.world)
-        built = build_frule(
-            interp, rule.mi; debug_mode=rule.debug_mode, skip_world_age_check=true
-        )
+        built = _build_lazy_frule(rule)
     end
     owned = convert(Trule, built)
     if _shared(owned)
@@ -617,6 +612,20 @@ it on `args` and put it back. A shared rule goes back before the call, for recur
     output = __call_rule(owned, args)
     @atomicreplace rule.rule nothing => owned
     return output
+end
+
+"""
+    _build_lazy_frule(rule::LazyFRule)
+
+A new forward rule for `rule.mi`, built at the world where `rule`'s rule type was predicted.
+There `mi`'s inferred return type matches that type (#1218). Nested forward mode treats this
+function as a primitive (`high_order_derivative_patches.jl`).
+"""
+@noinline function _build_lazy_frule(rule::LazyFRule)
+    interp = get_interpreter(ForwardMode, rule.world)
+    return build_frule(
+        interp, rule.mi; debug_mode=rule.debug_mode, skip_world_age_check=true
+    )
 end
 
 function dual_ret_type(primal_ir::IRCode)

@@ -1,5 +1,10 @@
 foo_throws(e) = throw(e)
 
+mutable struct AtomicFieldFoo
+    @atomic b::Vector{Float64}
+    @atomic c::Union{Nothing,Vector{Float64}}
+end
+
 @testset "builtins" begin
     @test_throws(
         ErrorException,
@@ -171,6 +176,38 @@ foo_throws(e) = throw(e)
         )
         @test pb isa Mooncake.NoPullback
         @test res == CoDual(Ptr{Float64}(5), Ptr{Float64}(5))
+    end
+
+    # An atomic ordering applies to the primal field only. A successful replace moves the
+    # desired value's tangent into the field; a failed one leaves the field's tangent.
+    # Field `c` has a `Union` tangent type: `replacefield!`'s result tangent type is `Any`.
+    @testset "atomic field forward rules, field $field" for field in (:b, :c)
+        for success in (true, false)
+            b, b_new, db, db_new = randn(5), randn(5), randn(5), randn(5)
+            x = AtomicFieldFoo(b, nothing)
+            dx = zero_tangent(x)
+            Mooncake.set_tangent_field!(dx, :b, db)
+            old, dold = field === :b ? (b, db) : (nothing, NoTangent())
+            read = Mooncake.frule!!(
+                zero_dual(getfield), Dual(x, dx), zero_dual(field), zero_dual(:acquire)
+            )
+            @test primal(read) === old
+            @test tangent(read) === dold
+            expected = success ? old : randn(5)
+            out = Mooncake.frule!!(
+                zero_dual(replacefield!),
+                Dual(x, dx),
+                zero_dual(field),
+                zero_dual(expected),
+                Dual(b_new, db_new),
+                zero_dual(:sequentially_consistent),
+                zero_dual(:monotonic),
+            )
+            @test primal(out) == (old=old, success=success)
+            @test tangent(out).old === dold
+            @test getfield(x, field, :sequentially_consistent) === (success ? b_new : old)
+            @test Mooncake.get_tangent_field(dx, field) === (success ? db_new : dold)
+        end
     end
 
     @testset "throw" begin

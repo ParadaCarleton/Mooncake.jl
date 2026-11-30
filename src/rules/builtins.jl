@@ -1269,6 +1269,32 @@ is_homogeneous_and_immutable(::Any) = false
 
 # replacefield!
 
+# A successful replace also moves `desired`'s tangent into the field's tangent. That tangent
+# update is not atomic, so concurrent outer forward passes over one object are unsupported.
+function frule!!(
+    ::Dual{typeof(replacefield!)},
+    x::Dual{P,T},
+    name::Dual,
+    expected::Dual,
+    desired::Dual,
+    orders::Vararg{Dual,N},
+) where {P,T<:StandardTangentType,N}
+    _name = primal(name)
+    old_tangent = T === NoTangent ? NoTangent() : _get_tangent_field(tangent(x), _name)
+    result = replacefield!(
+        primal(x), _name, primal(expected), primal(desired), map(primal, orders)...
+    )
+    if result.success && T !== NoTangent
+        set_tangent_field!(tangent(x), _name, tangent(desired))
+    end
+    # `result`'s tangent type is `Any` when the field's tangent type is a `Union`.
+    Tresult = tangent_type(typeof(result))
+    Tresult === NoTangent && return Dual(result, NoTangent())
+    dresult = (old=old_tangent, success=NoTangent())
+    dresult = isconcretetype(Tresult) ? Tresult(Tuple(dresult)) : dresult
+    return Dual(result, dresult)
+end
+
 function frule!!(::Dual{typeof(setfield!)}, value::Dual, name::Dual, x::Dual)
     literal_name = zero_dual(Val(primal(name)))
     return frule!!(zero_dual(lsetfield!), value, literal_name, x)
