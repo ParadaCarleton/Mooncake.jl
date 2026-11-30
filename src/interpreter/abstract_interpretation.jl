@@ -31,6 +31,13 @@ function MooncakeCache()
 end
 Base.empty!(c::MooncakeCache) = (empty!(c.dict); empty!(c.roots); c)
 
+# JuliaLang/julia#60795 replaced the inference-result vector with an indexed cache.
+@static if isdefined(CC, :InferenceCache)
+    const InferenceCacheType = CC.InferenceCache
+else
+    const InferenceCacheType = Vector{CC.InferenceResult}
+end
+
 # The method table used by `Mooncake.@mooncake_overlay`.
 Base.Experimental.@MethodTable mooncake_method_table
 
@@ -39,7 +46,7 @@ struct MooncakeInterpreter{C,M<:Mode} <: CC.AbstractInterpreter
     world::UInt
     inf_params::CC.InferenceParams
     opt_params::CC.OptimizationParams
-    inf_cache::Vector{CC.InferenceResult}
+    inf_cache::InferenceCacheType
     code_cache::MooncakeCache
     oc_cache::Dict{ClosureCacheKey,Any}
     # The world `oc_cache` is keyed on; interpreters sharing both caches share it.
@@ -51,7 +58,7 @@ struct MooncakeInterpreter{C,M<:Mode} <: CC.AbstractInterpreter
         world::UInt=Base.get_world_counter(),
         inf_params::CC.InferenceParams=CC.InferenceParams(),
         opt_params::CC.OptimizationParams=CC.OptimizationParams(),
-        inf_cache::Vector{CC.InferenceResult}=CC.InferenceResult[],
+        inf_cache::InferenceCacheType=InferenceCacheType(),
         code_cache::MooncakeCache=MooncakeCache(),
         oc_cache::Dict{ClosureCacheKey,Any}=Dict{ClosureCacheKey,Any}(),
         cache_world::UInt=world,
@@ -105,8 +112,22 @@ context_type(::MooncakeInterpreter{C}) where {C} = C
 CC.InferenceParams(interp::MooncakeInterpreter) = interp.inf_params
 CC.OptimizationParams(interp::MooncakeInterpreter) = interp.opt_params
 CC.get_inference_cache(interp::MooncakeInterpreter) = interp.inf_cache
+@static if isdefined(CC, :WorldView)
+    const MooncakeCacheView = CC.WorldView{MooncakeCache}
+else
+    """
+        MooncakeCacheView(cache, worlds)
+
+    The `code_cache` of a `MooncakeInterpreter` on Julia 1.14, which reads the cache directly.
+    Lookups keep the world check that lets a carried `MooncakeCache` serve later worlds.
+    """
+    struct MooncakeCacheView
+        cache::MooncakeCache
+        worlds::CC.WorldRange
+    end
+end
 function CC.code_cache(interp::MooncakeInterpreter)
-    return CC.WorldView(interp.code_cache, CC.WorldRange(interp.world))
+    return MooncakeCacheView(interp.code_cache, CC.WorldRange(interp.world))
 end
 
 """
@@ -123,26 +144,24 @@ function valid_in_worlds(ci::Core.CodeInstance, worlds::CC.WorldRange)
     end
 end
 
-function CC.get(wvc::CC.WorldView{MooncakeCache}, mi::Core.MethodInstance, default)
+function CC.get(wvc::MooncakeCacheView, mi::Core.MethodInstance, default)
     ci = get(wvc.cache.dict, mi, nothing)
     if ci === nothing || !valid_in_worlds(ci, wvc.worlds)
         return default
     end
     return ci
 end
-function CC.getindex(wvc::CC.WorldView{MooncakeCache}, mi::Core.MethodInstance)
+function CC.getindex(wvc::MooncakeCacheView, mi::Core.MethodInstance)
     ci = CC.get(wvc, mi, nothing)
     if ci === nothing
         throw(KeyError(mi))
     end
     return ci
 end
-function CC.haskey(wvc::CC.WorldView{MooncakeCache}, mi::Core.MethodInstance)
+function CC.haskey(wvc::MooncakeCacheView, mi::Core.MethodInstance)
     return CC.get(wvc, mi, nothing) !== nothing
 end
-function CC.setindex!(
-    wvc::CC.WorldView{MooncakeCache}, ci::Core.CodeInstance, mi::Core.MethodInstance
-)
+function CC.setindex!(wvc::MooncakeCacheView, ci::Core.CodeInstance, mi::Core.MethodInstance)
     return setindex!(wvc.cache.dict, ci, mi)
 end
 function CC.method_table(interp::MooncakeInterpreter)
@@ -172,7 +191,38 @@ CC.getresult_impl(info::NoInlineCallInfo, idx::Int) = CC.getresult(info.info, id
     )
 end
 
-function Core.Compiler.abstract_call_gf_by_type(
+@static if VERSION >= v"1.14-"
+    function CC.abstract_call_gf_by_type(
+        interp::MooncakeInterpreter,
+        @nospecialize(f),
+        arginfo::CC.ArgInfo,
+        si::CC.StmtInfo,
+        @nospecialize(atype),
+        vtypes::Union{CC.VarTable,Nothing},
+        sv::CC.AbsIntState,
+        max_methods::Int,
+    )
+        return abstract_call_gf_by_type(
+            interp, f, arginfo, si, atype, sv, max_methods, vtypes
+        )
+    end
+else
+    function CC.abstract_call_gf_by_type(
+        interp::MooncakeInterpreter,
+        @nospecialize(f),
+        arginfo::CC.ArgInfo,
+        si::CC.StmtInfo,
+        @nospecialize(atype),
+        sv::CC.AbsIntState,
+        max_methods::Int,
+    )
+        return abstract_call_gf_by_type(
+            interp, f, arginfo, si, atype, sv, max_methods, nothing
+        )
+    end
+end
+
+function abstract_call_gf_by_type(
     interp::MooncakeInterpreter{C,M},
     @nospecialize(f),
     arginfo::CC.ArgInfo,
@@ -180,6 +230,7 @@ function Core.Compiler.abstract_call_gf_by_type(
     @nospecialize(atype),
     sv::CC.AbsIntState,
     max_methods::Int,
+    vtypes,
 ) where {C,M}
     argtypes = arginfo.argtypes
     # Look up applicable methods for this call site without recursing into their bodies.
@@ -206,8 +257,8 @@ function Core.Compiler.abstract_call_gf_by_type(
             # to inspect its body when differentiating. The only thing we need here is the
             # ordinary `CallMeta` for the call site, especially the inferred return type.
             #
-            # We therefore ask `NativeInterpreter` for the `CallMeta`. This avoids recursing
-            # through the callee IR using Mooncake's primitive-search logic:
+            # Before Julia 1.14, we ask `NativeInterpreter` for the `CallMeta`. This avoids
+            # recursing through the callee IR using Mooncake's primitive-search logic:
             # `MooncakeInterpreter` would walk nested calls in that body, check them for
             # primitives, and continue that search down the callee tree. That extra work is
             # unnecessary for a primitive with a hand-written rule.
@@ -215,10 +266,25 @@ function Core.Compiler.abstract_call_gf_by_type(
             # `noinline_callmeta` below then blocks inlining/const-folding so the primitive
             # call stays in the caller IR and Mooncake can dispatch its `rrule!!` at runtime.
             # See PR #1115 for more discussion.
-            native_interp = CC.NativeInterpreter(interp.world)
-            ret = CC.abstract_call_gf_by_type(
-                native_interp, f, arginfo, si, atype, sv, max_methods
-            )
+            @static if VERSION >= v"1.14-"
+                # Inference frames now share a stack parameterised by interpreter type.
+                # Switching to NativeInterpreter here would mix incompatible frame types.
+                ret = @invoke CC.abstract_call_gf_by_type(
+                    interp::CC.AbstractInterpreter,
+                    f::Any,
+                    arginfo::CC.ArgInfo,
+                    si::CC.StmtInfo,
+                    atype::Any,
+                    vtypes::Union{CC.VarTable,Nothing},
+                    sv::CC.AbsIntState,
+                    max_methods::Int,
+                )
+            else
+                native_interp = CC.NativeInterpreter(interp.world)
+                ret = CC.abstract_call_gf_by_type(
+                    native_interp, f, arginfo, si, atype, sv, max_methods
+                )
+            end
             @static if VERSION < v"1.12-"
                 call = ret::CC.CallMeta
                 # Keep primitives in caller IR by blocking const-folding and inlining
@@ -235,6 +301,18 @@ function Core.Compiler.abstract_call_gf_by_type(
         end
     end
 
+    @static if VERSION >= v"1.14-"
+        return @invoke CC.abstract_call_gf_by_type(
+            interp::CC.AbstractInterpreter,
+            f::Any,
+            arginfo::CC.ArgInfo,
+            si::CC.StmtInfo,
+            atype::Any,
+            vtypes::Union{CC.VarTable,Nothing},
+            sv::CC.AbsIntState,
+            max_methods::Int,
+        )
+    end
     return @invoke CC.abstract_call_gf_by_type(
         interp::CC.AbstractInterpreter,
         f::Any,
@@ -628,7 +706,13 @@ function empty_mooncake_caches!()
     for interp in values(GLOBAL_INTERPRETERS)
         empty!(interp.oc_cache)
         empty!(interp.code_cache)
-        empty!(interp.inf_cache)
+        @static if isdefined(CC, :InferenceCache)
+            # InferenceCache has no empty! method; clear storage and its lookup index.
+            empty!(interp.inf_cache.results)
+            empty!(interp.inf_cache.index)
+        else
+            empty!(interp.inf_cache)
+        end
     end
     return nothing
 end
