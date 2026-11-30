@@ -265,16 +265,18 @@ end
 
     # The outer pass reads the atomic `LazyFRule.rule`, builds an unbuilt inner rule, and
     # takes and puts back an unshared one (`stateful_fwd_outer`) through `replacefield!`.
-    @testset "nested forward mode, warm inner $warm" for warm in (false, true)
+    # `inner` warms the inner cache by a plain call before or after its tangent exists.
+    @testset "nested forward mode, inner $inner" for inner in (:cold, :warm, :warmed_late)
         cases = (
             (nested_fwd_outer, x -> 2 * (3x^2 + cos(x)), x -> 2 * (6x - sin(x))),
             (stateful_fwd_outer, x -> 2.0, x -> 0.0),
         )
         for (f, slope, bend) in cases
             cache = Mooncake.prepare_derivative_cache(f, 0.7)
-            warm && nested_fwd_slope(f, 0.7, cache)
+            inner === :warm && nested_fwd_slope(f, 0.7, cache)
             outer = Mooncake.prepare_derivative_cache(nested_fwd_slope, f, 0.7, cache)
             dcache = zero_tangent(cache)
+            inner === :warmed_late && nested_fwd_slope(f, 0.7, cache)
             for x in (0.7, -1.3)
                 y, dy = Mooncake.value_and_derivative!!(
                     outer,
