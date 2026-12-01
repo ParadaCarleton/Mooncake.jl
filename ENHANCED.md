@@ -26,6 +26,12 @@ Order (steps 1-4 each fast-forward the one before; later steps merge into the br
 11. A merge of `upsilon-undef` (fork PR #9): forward mode through `try` blocks. It keeps a
     try-entry `UpsilonNode` without a value (56ddb29), reads `Expr(:the_exception)` with a zero
     tangent (d9ce1d9), and stops Julia 1.10 irinterp folding upsilons and PhiC nodes (bcbb6c1).
+12. A merge of `nested-forward` (fork PR #11, 8d82d15): nested forward mode through lazy rules.
+    `_build_lazy_frule` is a forward primitive, `replacefield!` has an frule, and atomic orders skip
+    tangent fields.
+13. A merge of `nested-forward-ir` (fork PR #12): nested forward mode through memory copies. A
+    derived forward rule runs inlined IR but keeps, in its `MistyClosure`'s `ir`, IR whose `frule!!`
+    calls stay calls. An outer forward pass then meets primitives in place of raw `memmove`.
 
 Left out: `scopedvalue-zero-derivative` (#1346, one commit 1dc9f89, closed unmerged). A zero
 derivative for reading a `ScopedValue` is wrong whenever the scoped value depends on the input, so

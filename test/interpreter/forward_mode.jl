@@ -106,6 +106,17 @@ stateful_fwd_outer(x) = stateful_fwd_mid(x)
 @noinline nested_fwd_inner(x) = x^3 + sin(x)
 nested_fwd_outer(x) = 2 * nested_fwd_inner(x)
 nested_fwd_stateful(x) = sin(stateful_fwd_outer(x))
+# Memory copies: `push!` grows `v` and `copy` copies it through `unsafe_copyto!` on memory.
+nested_fwd_grow(x) = (v=[x]; push!(v, x^2); sum(abs2, copy(v)))
+function nested_fwd_pointer_copy(x)
+    a, b = [x, x^2], zeros(2)
+    GC.@preserve a b unsafe_copyto!(pointer(b), pointer(a), 2)
+    return sum(b)
+end
+# Each primitive frule that copies or fills memory: `copy` and `fill!` on arrays, `deepcopy`.
+nested_fwd_copy(x) = sum(abs2, copy([x, x^2]))
+nested_fwd_fill(x) = x^2 * sum(fill!(zeros(UInt8, 3), 0x02))
+nested_fwd_deepcopy(x) = sum(abs2, deepcopy([x, x^2]))
 function nested_fwd_slope(f, x, cache)
     return last(Mooncake.value_and_derivative!!(cache, (f, NoTangent()), (x, 1.0)))
 end
@@ -271,8 +282,13 @@ end
         cases = (
             (nested_fwd_outer, x -> 2 * (3x^2 + cos(x)), x -> 2 * (6x - sin(x))),
             (nested_fwd_stateful, x -> 2cos(2x + 1), x -> -4sin(2x + 1)),
+            (nested_fwd_grow, x -> 2x + 4x^3, x -> 2 + 12x^2),
+            (nested_fwd_pointer_copy, x -> 1 + 2x, x -> 2.0),
+            (nested_fwd_copy, x -> 2x + 4x^3, x -> 2 + 12x^2),
+            (nested_fwd_fill, x -> 12x, x -> 12.0),
+            (nested_fwd_deepcopy, x -> 2x + 4x^3, x -> 2 + 12x^2),
         )
-        for (f, slope, bend) in cases
+        @testset "$(nameof(f))" for (f, slope, bend) in cases
             cache = Mooncake.prepare_derivative_cache(f, 0.7)
             inner === :warm && nested_fwd_slope(f, 0.7, cache)
             outer = Mooncake.prepare_derivative_cache(nested_fwd_slope, f, 0.7, cache)
@@ -290,5 +306,18 @@ end
                 @test dy ≈ bend(x)
             end
         end
+    end
+
+    # A derived rule runs inlined IR, but keeps IR with `frule!!` calls for nested passes.
+    @testset "nested forward IR keeps frule!! calls" begin
+        rule = Mooncake.build_frule(nested_fwd_grow, 0.7)
+        nested = Mooncake.stmt(rule.fwd_oc.ir[].stmts)
+        @test !any(node -> Meta.isexpr(node, :foreigncall), nested)
+        callee(node) = Meta.isexpr(node, :invoke) ? node.args[2] : node.args[1]
+        resolved(f) = f isa GlobalRef ? getglobal(f.mod, f.name) : f
+        is_frule(node) =
+            Meta.isexpr(node, (:call, :invoke)) &&
+            resolved(callee(node)) === Mooncake.frule!!
+        @test any(is_frule, nested)
     end
 end;

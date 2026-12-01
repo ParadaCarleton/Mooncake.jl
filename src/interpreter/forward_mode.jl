@@ -97,10 +97,17 @@ function build_frule(
             shared_key = ClosureCacheKey(interp.world, (sig_or_mi, debug_mode, :shared))
             return shared_rule_at(interp, cached, shared_key)
         else
-            # Derive forward-pass IR, and shove in a `MistyClosure`.
-            dual_ir, captures, info = generate_dual_ir(interp, sig_or_mi; debug_mode)
-            dual_oc = misty_closure(
-                info.dual_ret_type, dual_ir, captures...; do_compile=true
+            # Derive forward-pass IR, and shove in a `MistyClosure`. Calls run the inlined
+            # IR; the closure's `ir` keeps `frule!!` calls, so a nested forward pass meets
+            # primitives in place of the raw foreigncalls their rules inline to.
+            dual_ir, captures, info = generate_dual_ir(
+                interp, sig_or_mi; debug_mode, do_optimize=false
+            )
+            nested_ir = optimise_ir!(__noinline_frule_calls!(CC.copy(dual_ir)))
+            dual_ir = optimise_ir!(dual_ir)
+            dual_oc = MistyClosure(
+                opaque_closure(info.dual_ret_type, dual_ir, captures...; do_compile=true),
+                Ref(nested_ir),
             )
             sig = flatten_va_sig(sig, info.isva, info.nargs)
             raw_rule = DerivedFRule{sig,typeof(dual_oc),info.isva,info.nargs}(dual_oc)
