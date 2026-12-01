@@ -307,4 +307,17 @@ end
             end
         end
     end
+
+    # A derived rule runs inlined IR, but keeps IR with `frule!!` calls for nested passes.
+    @testset "nested forward IR keeps frule!! calls" begin
+        rule = Mooncake.build_frule(nested_fwd_grow, 0.7)
+        nested = Mooncake.stmt(rule.fwd_oc.ir[].stmts)
+        @test !any(node -> Meta.isexpr(node, :foreigncall), nested)
+        callee(node) = Meta.isexpr(node, :invoke) ? node.args[2] : node.args[1]
+        resolved(f) = f isa GlobalRef ? getglobal(f.mod, f.name) : f
+        is_frule(node) =
+            Meta.isexpr(node, (:call, :invoke)) &&
+            resolved(callee(node)) === Mooncake.frule!!
+        @test any(is_frule, nested)
+    end
 end;

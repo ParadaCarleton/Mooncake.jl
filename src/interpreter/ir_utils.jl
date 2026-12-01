@@ -325,6 +325,24 @@ function optimise_ir!(ir::IRCode; show_ir=false, do_inline=true, interp=nothing)
     return ir
 end
 
+"""
+    __noinline_frule_calls!(ir::IRCode)
+
+Flag each call to `frule!!` in `ir` as not inlinable, and return `ir`. A forward pass over the
+optimised `ir` then meets these calls, and through them primitives, in place of their bodies.
+"""
+function __noinline_frule_calls!(ir::IRCode)
+    for inst in ir.stmts
+        node = stmt(inst)
+        Meta.isexpr(node, :call) || Meta.isexpr(node, :invoke) || continue
+        callee = Meta.isexpr(node, :invoke) ? node.args[2] : node.args[1]
+        callee isa GlobalRef && (callee = getglobal(callee.mod, callee.name))
+        callee === frule!! || continue
+        CC.setindex!(inst, CC.getindex(inst, :flag) | CC.IR_FLAG_NOINLINE, :flag)
+    end
+    return ir
+end
+
 # Handles difference between 1.10 and 1.11.
 get_matches(x::CC.MethodLookupResult) = x.matches
 get_matches(x::Vector{Any}) = x
