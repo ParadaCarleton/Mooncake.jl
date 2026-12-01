@@ -101,6 +101,15 @@ end
 @noinline stateful_fwd_mid(x) = stateful_fwd_prim(x) + 1.0
 stateful_fwd_outer(x) = stateful_fwd_mid(x)
 
+# Helpers for the nested forward-mode tests: `f`'s derivative by its prepared inner forward
+# `cache`, so an outer forward pass runs `f`'s inner rule and its lazy callee rules.
+@noinline nested_fwd_inner(x) = x^3 + sin(x)
+nested_fwd_outer(x) = 2 * nested_fwd_inner(x)
+nested_fwd_stateful(x) = sin(stateful_fwd_outer(x))
+function nested_fwd_slope(f, x, cache)
+    return last(Mooncake.value_and_derivative!!(cache, (f, NoTangent()), (x, 1.0)))
+end
+
 @testset "s2s_forward_mode_ad" begin
     @testset "rule return type after normalisation (#1327)" begin
         for x in (1.0f0, 1.0), debug_mode in (false, true)
@@ -253,5 +262,33 @@ stateful_fwd_outer(x) = stateful_fwd_mid(x)
             x -> Threads.@spawn(rule(zero_dual(stateful_fwd_outer), Dual(x, 1.0))), xs
         )
         @test map(fetch, tasks) == map(x -> Dual(2x + 1.0, 2.0), xs)
+    end
+
+    # The outer pass reads the atomic `LazyFRule.rule`, builds an unbuilt inner rule, and
+    # takes and puts back an unshared one (`stateful_fwd_mid`) through `replacefield!`.
+    # `inner` warms the inner cache by a plain call before or after its tangent exists.
+    @testset "nested forward mode, inner $inner" for inner in (:cold, :warm, :warmed_late)
+        cases = (
+            (nested_fwd_outer, x -> 2 * (3x^2 + cos(x)), x -> 2 * (6x - sin(x))),
+            (nested_fwd_stateful, x -> 2cos(2x + 1), x -> -4sin(2x + 1)),
+        )
+        for (f, slope, bend) in cases
+            cache = Mooncake.prepare_derivative_cache(f, 0.7)
+            inner === :warm && nested_fwd_slope(f, 0.7, cache)
+            outer = Mooncake.prepare_derivative_cache(nested_fwd_slope, f, 0.7, cache)
+            dcache = zero_tangent(cache)
+            inner === :warmed_late && nested_fwd_slope(f, 0.7, cache)
+            for x in (0.7, -1.3)
+                y, dy = Mooncake.value_and_derivative!!(
+                    outer,
+                    (nested_fwd_slope, NoTangent()),
+                    (f, NoTangent()),
+                    (x, 1.0),
+                    (cache, dcache),
+                )
+                @test y ≈ slope(x)
+                @test dy ≈ bend(x)
+            end
+        end
     end
 end;

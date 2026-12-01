@@ -149,6 +149,11 @@ _get_tangent_field(f::Union{Tangent,MutableTangent}, name) = val(getfield(f.fiel
 function _get_tangent_field(f::Union{Tangent,MutableTangent}, name, inbounds)
     return val(getfield(f.fields, name, inbounds))
 end
+# An atomic ordering applies to the primal field only: tangent fields are never atomic.
+_get_tangent_field(f::Union{NamedTuple,Tuple}, name, ::Symbol) = getfield(f, name)
+function _get_tangent_field(f::Union{Tangent,MutableTangent}, name, ::Symbol)
+    return val(getfield(f.fields, name))
+end
 # When the struct tangent is NoTangent (e.g. a non-differentiable type captured inside
 # another struct), field access also contributes no derivative.
 _get_tangent_field(::NoTangent, _) = NoTangent()

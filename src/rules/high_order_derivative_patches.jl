@@ -333,6 +333,15 @@ function rrule!!(::CoDual{typeof(get_inner_rrule)}, ::CoDual{<:DerivedFoRRule{<:
     )
 end
 
+# Forward over forward: an outer pass that reaches an inner `LazyFRule` before its first
+# call builds the inner rule as plain data. The rule's tangent holds the outer rules that
+# differentiate its closures (`MistyClosureTangent`), and `replacefield!` stores it.
+@is_primitive MinimalCtx ForwardMode Tuple{typeof(_build_lazy_frule),LazyFRule}
+function frule!!(::Dual{typeof(_build_lazy_frule)}, rule::Dual{<:LazyFRule})
+    built = _build_lazy_frule(primal(rule))
+    return Dual(built, zero_tangent(built))
+end
+
 # TODO: This is a workaround for forward-over-reverse. Primitives in reverse mode can get
 # inlined when building the forward rule, exposing internal ccalls that lack an frule!!.
 # For example, `dataids` is a reverse-mode primitive, but inlining it exposes
