@@ -165,7 +165,9 @@ end
 function CC.haskey(wvc::MooncakeCacheView, mi::Core.MethodInstance)
     return CC.get(wvc, mi, nothing) !== nothing
 end
-function CC.setindex!(wvc::MooncakeCacheView, ci::Core.CodeInstance, mi::Core.MethodInstance)
+function CC.setindex!(
+    wvc::MooncakeCacheView, ci::Core.CodeInstance, mi::Core.MethodInstance
+)
     return setindex!(wvc.cache.dict, ci, mi)
 end
 function CC.method_table(interp::MooncakeInterpreter)
