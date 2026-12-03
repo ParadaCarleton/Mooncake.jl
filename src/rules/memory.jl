@@ -625,23 +625,33 @@ end
     return y, memoryrefset_adjoint
 end
 
-# `Base._unsetindex!` clears a slot by writing nulls through pointer arithmetic sized to the
-# primal's element layout, which does not match the tangent's, so unset each separately.
+# An unset clears primal and tangent slots separately: their element layouts differ.
+# Before Julia 1.14 `Base._unsetindex!` unsets; from 1.14 it calls `Core.memoryrefunset!`.
 @is_primitive MinimalCtx Tuple{typeof(Base._unsetindex!),MemoryRef}
 function frule!!(::Dual{typeof(Base._unsetindex!)}, x::Dual{<:MemoryRef})
     Base._unsetindex!(primal(x))
     Base._unsetindex!(tangent(x))
     return x
 end
-function rrule!!(
-    f::CoDual{typeof(Base._unsetindex!)}, x::CoDual{<:MemoryRef{P},<:MemoryRef{V}}
-) where {P,V}
-    # `_unsetindex!` leaves isbits unions and pointer-free inline elements in place.
+function rrule!!(::CoDual{typeof(Base._unsetindex!)}, x::CoDual{<:MemoryRef})
+    return x, unset_slots!(Base._unsetindex!, x, Val(2))
+end
+
+"""
+    unset_slots!(unset!, x::CoDual{<:MemoryRef}, ::Val{N})
+
+Unset the primal and tangent slots of `x` with `unset!`, and return the pullback of an
+`N`-argument unset rule, which restores both slots when the unset cleared them.
+"""
+function unset_slots!(
+    unset!::F, x::CoDual{<:MemoryRef{P},<:MemoryRef{V}}, ::Val{N}
+) where {F,P,V,N}
+    # An unset leaves isbits unions and pointer-free inline elements in place.
     arrayelem = Base.datatype_arrayelem(typeof(x.x.mem))
     if arrayelem == 2 || (arrayelem == 0 && Base.datatype_pointerfree(P::DataType))
-        Base._unsetindex!(x.x) # Preserve the primal's native bounds check.
-        Base._unsetindex!(x.dx)
-        return x, NoPullback(f, x)
+        unset!(x.x) # Preserve the primal's native bounds check.
+        unset!(x.dx)
+        return NoPullback(ntuple(_ -> NoRData(), Val(N)))
     end
     to_save = isassigned(x.x)
     old_x = Ref{Tuple{P,V}}()
@@ -650,19 +660,42 @@ function rrule!!(
             memoryrefget(x.x, :not_atomic, true), memoryrefget(x.dx, :not_atomic, true)
         )
     end
-    Base._unsetindex!(x.x)
-    Base._unsetindex!(x.dx)
+    unset!(x.x)
+    unset!(x.dx)
 
     # Pointer-free inline elements are left in place, so their cotangent passes through.
     to_restore = to_save && !isassigned(x.x)
-    function _unsetindex!_pullback!!(::NoRData)
+    function unset_pullback!!(::NoRData)
         if to_restore
             memoryrefset!(x.x, old_x[][1], :not_atomic, true)
             memoryrefset!(x.dx, old_x[][2], :not_atomic, true)
         end
-        return NoRData(), NoRData()
+        return ntuple(_ -> NoRData(), Val(N))
     end
-    return x, _unsetindex!_pullback!!
+    return unset_pullback!!
+end
+
+@static if isdefined(Core, :memoryrefunset!)
+    function frule!!(
+        ::Dual{typeof(Core.memoryrefunset!)},
+        x::Dual{<:MemoryRef},
+        ordering::Dual{Symbol},
+        boundscheck::Dual{Bool},
+    )
+        Core.memoryrefunset!(primal(x), primal(ordering), primal(boundscheck))
+        Core.memoryrefunset!(tangent(x), primal(ordering), primal(boundscheck))
+        return zero_dual(nothing)
+    end
+    function rrule!!(
+        ::CoDual{typeof(Core.memoryrefunset!)},
+        x::CoDual{<:MemoryRef},
+        ordering::CoDual{Symbol},
+        boundscheck::CoDual{Bool},
+    )
+        order, check = primal(ordering), primal(boundscheck)
+        unset!(r::MemoryRef) = Core.memoryrefunset!(r, order, check)
+        return zero_fcodual(nothing), unset_slots!(unset!, x, Val(4))
+    end
 end
 
 # Core.memoryrefsetonce!
@@ -1015,6 +1048,9 @@ function hand_written_rule_test_cases(rng_ctor, ::Val{:memory})
         x -> length(x[1].mem) >= Core.memoryrefoffset(x[1]),
         zip(mem_refs, sample_mem_ref_values),
     )
+    tuple_ref = memoryref(
+        Memory{Tuple{Float64,Vector{Float64}}}([(1.0, [2.0]), (3.0, [4.0])]), 2
+    )
     test_cases = vcat(
         @static(
             if VERSION >= v"1.12-"
@@ -1082,15 +1118,16 @@ function hand_written_rule_test_cases(rng_ctor, ::Val{:memory})
             for (mem_ref, sample_value) in assignable_refs for bc in [false, true]
         ],
         [(false, :none, nothing, Base._unsetindex!, ref) for (ref, _) in assignable_refs],
-        (
-            false,
-            :none,
-            nothing,
-            Base._unsetindex!,
-            memoryref(
-                Memory{Tuple{Float64,Vector{Float64}}}([(1.0, [2.0]), (3.0, [4.0])]), 2
-            ),
-        ),
+        (false, :none, nothing, Base._unsetindex!, tuple_ref),
+        if isdefined(Core, :memoryrefunset!)
+            [
+                (false, :none, nothing, Core.memoryrefunset!, ref, :not_atomic, bc) for
+                ref in Any[(r for (r, _) in assignable_refs)..., tuple_ref] for
+                bc in [false, true]
+            ]
+        else
+            []
+        end,
         (
             false,
             :stability,
