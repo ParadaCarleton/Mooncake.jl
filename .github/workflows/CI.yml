@@ -66,6 +66,9 @@ jobs:
           - test_group: 'rules/misc'
             version: '1.14'
             arch: x64
+          - test_group: 'rules/memory'
+            version: '1.14'
+            arch: x64
           - test_group: 'basic'
             version: 'lts'
             arch: x86
