@@ -1924,8 +1924,10 @@ function _test_tangent_splitting_internal(
     @test rzero_from_type isa R || rzero_from_type isa CannotProduceZeroRDataFromType
     @test can_make_zero != isa(rzero_from_type, CannotProduceZeroRDataFromType)
 
-    # Check that we can produce a lazy zero rdata, and that it has the correct type.
-    test_opt_flag && test_opt(lazy_zero_rdata, Tuple{P})
+    # Check that we can produce a lazy zero rdata, and that it has the correct type. Without a
+    # zero from the type, a field of abstract type makes `zero_rdata` dispatch at run time.
+    stable = can_make_zero || all(Mooncake.isconcrete_or_union, fieldtypes(P))
+    test_opt_flag && stable && test_opt(lazy_zero_rdata, Tuple{P})
     lazy_rzero = @inferred lazy_zero_rdata(p)
     @test instantiate(lazy_rzero) isa R
 

@@ -357,7 +357,14 @@ function hand_written_rule_test_cases(rng_ctor, ::Val{:misc})
         # Lack of activity-analysis rules:
         (false, :stability_and_allocs, nothing, Base.elsize, randn(5, 4)),
         (false, :stability_and_allocs, nothing, Base.elsize, view(randn(5, 4), 1:2, 1:2)),
-        (false, :stability_and_allocs, nothing, Core.Compiler.sizeof_nothrow, Float64),
+        # Julia 1.14's `sizeof_nothrow` calls `widenconst` on an `Any` at run time.
+        (
+            false,
+            (@static isdefined(Core, :TypeEgal) ? :none : :stability_and_allocs),
+            nothing,
+            Core.Compiler.sizeof_nothrow,
+            Float64,
+        ),
         (false, :stability_and_allocs, nothing, Base.datatype_haspadding, Float64),
 
         # Performance-rules that would ideally be completely removed.
