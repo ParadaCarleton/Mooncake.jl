@@ -115,7 +115,9 @@ CC.get_inference_cache(interp::MooncakeInterpreter) = interp.inf_cache
 @static if isdefined(CC, :WorldView)
     const MooncakeCacheView = CC.WorldView{MooncakeCache}
     """Build the view with `WorldView`'s own constructor, the only one it defines."""
-    MooncakeCacheView(cache::MooncakeCache, worlds::CC.WorldRange) = CC.WorldView(cache, worlds)
+    function MooncakeCacheView(cache::MooncakeCache, worlds::CC.WorldRange)
+        return CC.WorldView(cache, worlds)
+    end
 else
     """
         MooncakeCacheView(cache, worlds)
