@@ -38,8 +38,11 @@
 @zero_derivative MinimalCtx Tuple{typeof(verify_fwds_inputs),Any,Tuple}
 @zero_derivative MinimalCtx Tuple{typeof(verify_fwds_output),Any,Any}
 @zero_derivative MinimalCtx Tuple{typeof(verify_fwds),CoDual}
-@zero_derivative MinimalCtx Tuple{typeof(Base.padding),DataType}
-@zero_derivative MinimalCtx Tuple{typeof(Base.padding),DataType,Int}
+# `Base.padding` was removed by JuliaLang/julia#62771 (1.14-DEV)
+@static if isdefined(Base, :padding)
+    @zero_derivative MinimalCtx Tuple{typeof(Base.padding),DataType}
+    @zero_derivative MinimalCtx Tuple{typeof(Base.padding),DataType,Int}
+end
 @zero_derivative MinimalCtx Tuple{Type,TypeVar,Type}
 
 # Required to avoid an ambiguity.
@@ -359,7 +362,14 @@ function hand_written_rule_test_cases(rng_ctor, ::Val{:misc})
         # Lack of activity-analysis rules:
         (false, :stability_and_allocs, nothing, Base.elsize, randn(5, 4)),
         (false, :stability_and_allocs, nothing, Base.elsize, view(randn(5, 4), 1:2, 1:2)),
-        (false, :stability_and_allocs, nothing, Core.Compiler.sizeof_nothrow, Float64),
+        # Julia 1.14's `sizeof_nothrow` calls `widenconst` on an `Any` at run time.
+        (
+            false,
+            (@static isdefined(Core, :TypeEgal) ? :none : :stability_and_allocs),
+            nothing,
+            Core.Compiler.sizeof_nothrow,
+            Float64,
+        ),
         (false, :stability_and_allocs, nothing, Base.datatype_haspadding, Float64),
 
         # Performance-rules that would ideally be completely removed.
@@ -380,8 +390,6 @@ function hand_written_rule_test_cases(rng_ctor, ::Val{:misc})
         ),
         (false, :allocs, nothing, Threads.nthreads),
         (false, :none, nothing, Base.eltype, randn(1)),
-        (false, :none, nothing, Base.padding, @NamedTuple{a::Float64}),
-        (false, :none, nothing, Base.padding, @NamedTuple{a::Float64}, 1),
 
         # Literal replacement for setfield!.
         (
@@ -503,6 +511,13 @@ function hand_written_rule_test_cases(rng_ctor, ::Val{:misc})
     test_cases = vcat(
         specific_test_cases, all_lgetfield_test_cases..., general_lsetfield_test_cases...
     )
+    @static if isdefined(Base, :padding)
+        push!(
+            test_cases,
+            (false, :none, nothing, Base.padding, @NamedTuple{a::Float64}),
+            (false, :none, nothing, Base.padding, @NamedTuple{a::Float64}, 1),
+        )
+    end
     return test_cases, memory
 end
 
