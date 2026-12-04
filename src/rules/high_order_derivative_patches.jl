@@ -301,6 +301,90 @@ function (cache::DynamicFoRRule)(
     return _for_rule_cached_dual(rule, fwd_dc, rvs_dc, debug_mode)
 end
 
+struct PooledFoRPullback{P,R}
+    pullback::P
+    rule::R
+    pool::DynamicRulePool
+    lock::ReentrantLock
+    world::UInt
+    debug_mode::Bool
+    used::Threads.Atomic{Bool}
+end
+
+tangent_type(::Type{<:PooledFoRPullback}) = NoTangent
+@is_primitive DefaultCtx ForwardMode Tuple{PooledFoRPullback,Vararg}
+
+function (pb::PooledFoRPullback)(dy)
+    Threads.atomic_cas!(pb.used, false, true) && error("Pullback already called")
+    result = primal(pb.pullback)(dy)
+    @lock pb.lock push!(pb.pool.available, pb.rule)
+    return result
+end
+
+function frule!!(pb::Dual{<:PooledFoRPullback}, dy::Dual)
+    pooled = primal(pb)
+    Threads.atomic_cas!(pooled.used, false, true) && error("Pullback already called")
+    forward_rule = lock(MOONCAKE_INFERENCE_LOCK) do
+        interp = get_interpreter(ForwardMode, pooled.world)
+        sig = _typeof((primal(pooled.pullback), primal(dy)))
+        build_frule(interp, sig; debug_mode=pooled.debug_mode, skip_world_age_check=true)
+    end
+    result = __call_rule(forward_rule, (pooled.pullback, dy))
+    @lock pooled.lock push!(pooled.pool.available, pooled.rule)
+    return result
+end
+
+@is_primitive DefaultCtx ForwardMode Tuple{DynamicDerivedRule,Vararg}
+function frule!!(dynamic::Dual{<:DynamicDerivedRule}, args::Vararg{Dual,N}) where {N}
+    dynamic_rule = primal(dynamic)
+    sig = Tuple{map(arg -> Base._stable_typeof(primal(primal(arg))), args)...}
+    key = (sig, dynamic_rule.debug_mode)
+    pool = @lock dynamic_rule.lock get(dynamic_rule.cache, key, nothing)
+    if pool === nothing
+        pool = lock(MOONCAKE_INFERENCE_LOCK) do
+            cached = @lock dynamic_rule.lock get(dynamic_rule.cache, key, nothing)
+            if cached === nothing
+                interp = get_interpreter(ReverseMode, dynamic_rule.world)
+                if is_primitive(DefaultCtx, ReverseMode, sig, interp.world)
+                    rule = build_rrule(interp, sig; debug_mode=dynamic_rule.debug_mode,
+                                       skip_world_age_check=true)
+                    template = (rule, nothing, nothing)
+                else
+                    rule, fwd_dc, rvs_dc, _ = _compile_for_rule(
+                        interp, sig, sig, dynamic_rule.debug_mode
+                    )
+                    template = (rule, fwd_dc, rvs_dc)
+                end
+                cached = DynamicRulePool(template, Any[])
+                @lock dynamic_rule.lock dynamic_rule.cache[key] = cached
+            end
+            cached
+        end
+    end
+    owned = @lock dynamic_rule.lock isempty(pool.available) ? nothing : pop!(pool.available)
+    if owned === nothing
+        rule, fwd_dc, rvs_dc = pool.template
+        rule_dual = fwd_dc === nothing ? zero_dual(rule) :
+            _for_rule_cached_dual(rule, fwd_dc, rvs_dc, dynamic_rule.debug_mode)
+        forward_rule = lock(MOONCAKE_INFERENCE_LOCK) do
+            interp = get_interpreter(ForwardMode, dynamic_rule.world)
+            call_sig = _typeof((primal(rule_dual), map(primal, args)...))
+            build_frule(interp, call_sig; debug_mode=dynamic_rule.debug_mode,
+                        skip_world_age_check=true)
+        end
+        owned = (rule_dual, forward_rule)
+    end
+    rule_dual, forward_rule = owned
+    output = __call_rule(forward_rule, (rule_dual, args...))
+    result, pullback = primal(output)
+    result_tangent, pullback_tangent = tangent(output)
+    pooled = PooledFoRPullback(
+        Dual(pullback, pullback_tangent), owned, pool, dynamic_rule.lock,
+        dynamic_rule.world, dynamic_rule.debug_mode, Threads.Atomic{Bool}(false)
+    )
+    return Dual((result, pooled), (result_tangent, NoTangent()))
+end
+
 function rrule!!(
     ::CoDual{typeof(build_derived_rrule)},
     _interp::CoDual{<:MooncakeInterpreter},

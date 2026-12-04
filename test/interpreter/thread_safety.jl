@@ -180,6 +180,56 @@ end
     @test hvp ≈ 12.0
 end
 
+@testset "concurrent dynamic HVP" begin
+    count = min(Threads.nthreads(), 4)
+    f = ThreadSafetyFixtures.dynamic_call
+    caches = [Mooncake.prepare_hvp_cache(f, Float64(index)) for index in 1:count]
+    arrived = Channel{Nothing}(count)
+    start = Channel{Nothing}(count)
+    tasks = map(1:count) do index
+        Threads.@spawn begin
+            put!(arrived, nothing)
+            take!(start)
+            x = Float64(index)
+            primal, gradient, hvp = Mooncake.value_and_hvp!!(caches[index], f, 1.0, x)
+            primal ≈ x^3 && gradient ≈ 3x^2 && hvp ≈ 6x
+        end
+    end
+    @test timedwait(() -> Base.n_avail(arrived) == count, 60.0) == :ok
+    foreach(_ -> put!(start, nothing), 1:count)
+    @test all(fetch, tasks)
+
+    for debug_mode in (false, true), target in (ThreadSafetyFixtures.cubic, sin)
+        dynamic_rule = Mooncake.DynamicDerivedRule(debug_mode, Base.get_world_counter())
+        ready = Channel{Nothing}(count)
+        finish = Channel{Nothing}(count)
+        tasks = map(1:count) do index
+            Threads.@spawn begin
+                x = Float64(index)
+                output = Mooncake.frule!!(
+                    Mooncake.Dual(dynamic_rule, Mooncake.NoTangent()),
+                    Mooncake.zero_dual(Mooncake.zero_fcodual(target)),
+                    Mooncake.zero_dual(Mooncake.zero_fcodual(x)),
+                )
+                result, pullback = Mooncake.primal(output)
+                put!(ready, nothing)
+                take!(finish)
+                derivative = Mooncake.frule!!(
+                    Mooncake.zero_dual(pullback), Mooncake.Dual(1.0, 0.0)
+                )
+                expected = target === sin ? cos(x) : 3x^2
+                Mooncake.primal(result) ≈ target(x) &&
+                    Mooncake.primal(derivative)[2] ≈ expected
+            end
+        end
+        @test timedwait(() -> Base.n_avail(ready) == count, 60.0) == :ok
+        foreach(_ -> put!(finish, nothing), 1:count)
+        @test all(fetch, tasks)
+        pool = only(values(dynamic_rule.cache))
+        @test length(pool.available) == count
+    end
+end
+
 @testset "concurrent dynamic reverse rules" begin
     dynamic_rule = Mooncake.DynamicDerivedRule(false, Base.get_world_counter())
     _, first_pullback = dynamic_rule(
