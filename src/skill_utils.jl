@@ -231,7 +231,11 @@ If the signature is primitive in the active mode, Mooncake would dispatch direct
 hand-written rule. In that case `inspect_ir` reports the primitive path in `notes` and
 does not force AD IR generation.
 """
-function inspect_ir(
+function inspect_ir(f, args...; kwargs...)
+    return @lock MOONCAKE_INFERENCE_LOCK _inspect_ir(f, args...; kwargs...)
+end
+
+function _inspect_ir(
     f,
     args...;
     mode::Symbol=:reverse,
@@ -251,8 +255,6 @@ function inspect_ir(
 
     stages = Dict{Symbol,IRStage}()
     notes = String[]
-
-    seed_id!()
 
     # Propagate generation failures so callers do not mistake partial inspection output
     # for a successful run.

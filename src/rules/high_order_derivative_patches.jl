@@ -34,10 +34,11 @@ tangent_type(::Type{<:MooncakeInterpreter}) = NoTangent
 # The shared `FoRRule` suffix is a family label, not a contract: unlike reverse-mode
 # `DerivedRule`, none of the three is called with primal args to return AD output.
 mutable struct LazyFoRRule{Trule,Tfwd,Trvs}
+    lock::ReentrantLock
     rule::Trule
     fwd_dual_callable::Tfwd
     rvs_dual_callable::Trvs
-    LazyFoRRule{Trule,Tfwd,Trvs}() where {Trule,Tfwd,Trvs} = new()
+    LazyFoRRule{Trule,Tfwd,Trvs}() where {Trule,Tfwd,Trvs} = new(ReentrantLock())
 end
 
 # Dict-keyed cache for the non-concrete (Any) case of __build_primitive_frule.
@@ -52,11 +53,10 @@ end
 #   - debug_mode is included because DebugRRule and plain DerivedRule have different
 #     field layouts; serving one to a caller expecting the other causes FieldError on the
 #     `new_rule.rule` access in _for_rule_cached_dual's debug branch.
-# Not thread-safe: the Dict is mutated without a lock (same caveat as LazyFoRRule's
-# bare field assignment).
 mutable struct DynamicFoRRule
     cache::Dict{Tuple{Any,Bool},Tuple{Any,Any,Any}}  # (sig, debug_mode) => (rule, fwd_dc, rvs_dc)
-    DynamicFoRRule() = new(Dict{Tuple{Any,Bool},Tuple{Any,Any,Any}}())
+    lock::ReentrantLock
+    DynamicFoRRule() = new(Dict{Tuple{Any,Bool},Tuple{Any,Any,Any}}(), ReentrantLock())
 end
 
 # A copied forward rule (see `build_frule`) starts with empty caches; these rules hold
@@ -146,7 +146,11 @@ end
 
 # First-call compilation helper: build a DerivedRule (+ dual callables + tangent) for
 # (interp, sig_or_mi, sig, debug_mode). Returns (rule, fwd_dc, rvs_dc, rule_tangent).
-function _compile_for_rule(
+function _compile_for_rule(args...)
+    return @lock MOONCAKE_INFERENCE_LOCK _compile_for_rule_locked(args...)
+end
+
+function _compile_for_rule_locked(
     interp::MooncakeInterpreter{C}, sig_or_mi, sig, debug_mode::Bool
 ) where {C}
     @nospecialize sig_or_mi sig
@@ -230,26 +234,34 @@ function (cache::LazyFoRRule{Trule,Tfwd,Trvs})(
     # compiled IR (inside a fixed-grad_f closure), so the inner signature is
     # invariant for its lifetime. debug_mode is checked below because the cached rule
     # layout differs between DebugRRule and plain DerivedRule.
-    if isdefined(cache, :rule)
-        if debug_mode != (cache.rule isa DebugRRule)
+    entry = @lock cache.lock isdefined(cache, :rule) ?
+        (cache.rule, cache.fwd_dual_callable, cache.rvs_dual_callable) : nothing
+    if entry === nothing
+        entry = lock(MOONCAKE_INFERENCE_LOCK) do
+            cached = @lock cache.lock isdefined(cache, :rule) ?
+                (cache.rule, cache.fwd_dual_callable, cache.rvs_dual_callable) : nothing
+            if cached === nothing
+                rule, fwd_dc, rvs_dc, _ = _compile_for_rule(
+                    primal(_interp), primal(_sig_or_mi), primal(_sig), debug_mode
+                )
+                @lock cache.lock begin
+                    cache.rule = rule
+                    cache.fwd_dual_callable = fwd_dc
+                    cache.rvs_dual_callable = rvs_dc
+                end
+                cached = (rule, fwd_dc, rvs_dc)
+            end
+            cached
+        end
+    end
+    rule, fwd_dc, rvs_dc = entry
+    if debug_mode != (rule isa DebugRRule)
             error(
                 "LazyFoRRule cache hit with debug_mode=$debug_mode but cached rule is " *
-                "$(typeof(cache.rule)); debug_mode must be consistent across calls.",
+                "$(typeof(rule)); debug_mode must be consistent across calls.",
             )
-        end
-        return _for_rule_cached_dual(
-            cache.rule, cache.fwd_dual_callable, cache.rvs_dual_callable, debug_mode
-        )
     end
-
-    # First call: compile, populate the single-slot cache, return.
-    rule, fwd_dc, rvs_dc, rule_tangent = _compile_for_rule(
-        primal(_interp), primal(_sig_or_mi), primal(_sig), debug_mode
-    )
-    cache.rule = rule
-    cache.fwd_dual_callable = fwd_dc
-    cache.rvs_dual_callable = rvs_dc
-    return Dual(rule, rule_tangent)
+    return _for_rule_cached_dual(rule, fwd_dc, rvs_dc, debug_mode)
 end
 
 function (cache::DynamicFoRRule)(
@@ -271,18 +283,22 @@ function (cache::DynamicFoRRule)(
     # caller expecting the other causes FieldError.
     dict_key = (primal(_sig), debug_mode)
 
-    entry = get(cache.cache, dict_key, nothing)
-    if entry !== nothing
-        rule, fwd_dc, rvs_dc = entry
-        return _for_rule_cached_dual(rule, fwd_dc, rvs_dc, debug_mode)
+    entry = @lock cache.lock get(cache.cache, dict_key, nothing)
+    if entry === nothing
+        entry = lock(MOONCAKE_INFERENCE_LOCK) do
+            cached = @lock cache.lock get(cache.cache, dict_key, nothing)
+            if cached === nothing
+                rule, fwd_dc, rvs_dc, _ = _compile_for_rule(
+                    primal(_interp), primal(_sig_or_mi), primal(_sig), debug_mode
+                )
+                cached = (rule, fwd_dc, rvs_dc)
+                @lock cache.lock cache.cache[dict_key] = cached
+            end
+            cached
+        end
     end
-
-    # First call for this (sig, debug_mode): compile, cache, return.
-    rule, fwd_dc, rvs_dc, rule_tangent = _compile_for_rule(
-        primal(_interp), primal(_sig_or_mi), primal(_sig), debug_mode
-    )
-    cache.cache[dict_key] = (rule, fwd_dc, rvs_dc)
-    return Dual(rule, rule_tangent)
+    rule, fwd_dc, rvs_dc = entry
+    return _for_rule_cached_dual(rule, fwd_dc, rvs_dc, debug_mode)
 end
 
 function rrule!!(

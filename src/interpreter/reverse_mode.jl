@@ -1987,8 +1987,9 @@ Helper method: equivalent to extracting the signature from `args` and calling
 `build_rrule(sig; kwargs...)`.
 """
 function build_rrule(args...; kwargs...)
-    interp = get_interpreter(ReverseMode)
-    return build_rrule(interp, _typeof(TestUtils.__get_primals(args)); kwargs...)
+    return @lock MOONCAKE_INFERENCE_LOCK build_rrule(
+        get_interpreter(ReverseMode), _typeof(TestUtils.__get_primals(args)); kwargs...
+    )
 end
 
 """
@@ -1998,10 +1999,8 @@ Helper method: Equivalent to
 `build_rrule(Mooncake.get_interpreter(ReverseMode), sig; kwargs...)`.
 """
 function build_rrule(sig::Type{<:Tuple}; kwargs...)
-    return build_rrule(get_interpreter(ReverseMode), sig; kwargs...)
+    return @lock MOONCAKE_INFERENCE_LOCK build_rrule(get_interpreter(ReverseMode), sig; kwargs...)
 end
-
-const MOONCAKE_INFERENCE_LOCK = ReentrantLock()
 
 struct DerivedRuleInfo
     primal_ir::IRCode
@@ -2032,6 +2031,15 @@ function build_rrule(
     debug_mode=false,
     silence_debug_messages=true,
     skip_world_age_check=false,
+) where {C}
+    return @lock MOONCAKE_INFERENCE_LOCK _build_rrule(
+        interp, sig_or_mi; debug_mode, silence_debug_messages, skip_world_age_check
+    )
+end
+
+function _build_rrule(
+    interp::MooncakeInterpreter{C}, sig_or_mi;
+    debug_mode=false, silence_debug_messages=true, skip_world_age_check=false,
 ) where {C}
     @nospecialize sig_or_mi
 
@@ -2137,7 +2145,11 @@ end
     )
 Used by `build_rrule`, and the various debugging tools: primal_ir, fwds_ir, adjoint_ir.
 """
-function generate_ir(
+function generate_ir(args...; kwargs...)
+    return @lock MOONCAKE_INFERENCE_LOCK _generate_ir(args...; kwargs...)
+end
+
+function _generate_ir(
     interp::MooncakeInterpreter,
     sig_or_mi;
     debug_mode=false,
@@ -2147,7 +2159,6 @@ function generate_ir(
 )
     # Reset id count. This ensures that the IDs generated are the same each time this
     # function runs.
-    seed_id!()
 
     # Grab code associated to the primal.
     ir, _ = lookup_ir(interp, sig_or_mi)
@@ -2782,16 +2793,38 @@ This is used to implement dynamic dispatch.
 """
 struct DynamicDerivedRule{V}
     cache::V
+    lock::ReentrantLock
     debug_mode::Bool
     world::UInt
 end
 
 function DynamicDerivedRule(debug_mode::Bool, world::UInt)
-    return DynamicDerivedRule(Dict{Any,Any}(), debug_mode, world)
+    return DynamicDerivedRule(Dict{Any,Any}(), ReentrantLock(), debug_mode, world)
 end
 
+_copy(::typeof(rrule!!)) = rrule!!
+
 function _copy(x::P) where {P<:DynamicDerivedRule}
-    P(Dict{Any,Any}(), x.debug_mode, pinned_world(x.world))
+    DynamicDerivedRule(x.debug_mode, pinned_world(x.world))
+end
+
+_stateless_dynamic_rrule(::Any) = false
+_stateless_dynamic_rrule(::typeof(rrule!!)) = true
+_stateless_dynamic_rrule(rule::DebugRRule) = _stateless_dynamic_rrule(rule.rule)
+
+struct PooledPullback{P,R}
+    pullback::P
+    rule::R
+    pool::DynamicRulePool
+    lock::ReentrantLock
+    used::Threads.Atomic{Bool}
+end
+
+function (pb::PooledPullback)(args...)
+    Threads.atomic_cas!(pb.used, false, true) && error("Pullback already called")
+    result = pb.pullback(args...)
+    @lock pb.lock push!(pb.pool.available, pb.rule)
+    return result
 end
 
 function (dynamic_rule::DynamicDerivedRule)(args::Vararg{Any,N}) where {N}
@@ -2803,16 +2836,26 @@ function (dynamic_rule::DynamicDerivedRule)(args::Vararg{Any,N}) where {N}
     # this wrong, an assertion is violated, causing a hard-to-debug error (see issue 660).
     sig = Tuple{map(Base._stable_typeof ∘ primal, args)...}
 
-    rule = get(dynamic_rule.cache, sig, nothing)
-    if rule === nothing
-        # Build at this rule's creation world, not the current one; see _build_rule! and #1218.
-        interp = get_interpreter(ReverseMode, dynamic_rule.world)
-        rule = build_rrule(
-            interp, sig; debug_mode=dynamic_rule.debug_mode, skip_world_age_check=true
-        )
-        dynamic_rule.cache[sig] = rule
+    entry = @lock dynamic_rule.lock get(dynamic_rule.cache, sig, nothing)
+    if entry === nothing
+        entry = lock(MOONCAKE_INFERENCE_LOCK) do
+            cached = @lock dynamic_rule.lock get(dynamic_rule.cache, sig, nothing)
+            if cached === nothing
+                interp = get_interpreter(ReverseMode, dynamic_rule.world)
+                template = build_rrule(
+                    interp, sig; debug_mode=dynamic_rule.debug_mode, skip_world_age_check=true
+                )
+                cached = DynamicRulePool(template, Any[])
+                @lock dynamic_rule.lock dynamic_rule.cache[sig] = cached
+            end
+            cached
+        end
     end
-    return __call_rule(rule, args)
+    _stateless_dynamic_rrule(entry.template) && return __call_rule(entry.template, args)
+    rule = @lock dynamic_rule.lock isempty(entry.available) ? nothing : pop!(entry.available)
+    rule === nothing && (rule = _copy(entry.template))
+    result, pullback = __call_rule(rule, args)
+    return result, PooledPullback(pullback, rule, entry, dynamic_rule.lock, Threads.Atomic{Bool}(false))
 end
 
 """

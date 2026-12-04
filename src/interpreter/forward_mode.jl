@@ -27,9 +27,10 @@ function _contains_bottom_type(T, seen::Base.IdSet{Any})
 end
 
 function build_frule(args...; debug_mode=false, silence_debug_messages=true)
-    sig = _typeof(TestUtils.__get_primals(args))
-    interp = get_interpreter(ForwardMode)
-    return build_frule(interp, sig; debug_mode, silence_debug_messages)
+    return @lock MOONCAKE_INFERENCE_LOCK build_frule(
+        get_interpreter(ForwardMode), _typeof(TestUtils.__get_primals(args));
+        debug_mode, silence_debug_messages
+    )
 end
 
 struct DualRuleInfo
@@ -60,6 +61,15 @@ function build_frule(
     debug_mode=false,
     silence_debug_messages=true,
     skip_world_age_check=false,
+) where {C}
+    return @lock MOONCAKE_INFERENCE_LOCK _build_frule(
+        interp, sig_or_mi; debug_mode, silence_debug_messages, skip_world_age_check
+    )
+end
+
+function _build_frule(
+    interp::MooncakeInterpreter{C}, sig_or_mi;
+    debug_mode=false, silence_debug_messages=true, skip_world_age_check=false,
 ) where {C}
     @nospecialize sig_or_mi
 
@@ -221,7 +231,11 @@ struct DualInfo
     debug_mode::Bool
 end
 
-function generate_dual_ir(
+function generate_dual_ir(args...; kwargs...)
+    return @lock MOONCAKE_INFERENCE_LOCK _generate_dual_ir(args...; kwargs...)
+end
+
+function _generate_dual_ir(
     interp::MooncakeInterpreter,
     sig_or_mi;
     debug_mode=false,
@@ -230,7 +244,6 @@ function generate_dual_ir(
 )
     # Reset id count. This ensures that the IDs generated are the same each time this
     # function runs.
-    seed_id!()
 
     # Grab code associated to the primal.
     primal_ir, _ = lookup_ir(interp, sig_or_mi)
@@ -668,6 +681,11 @@ A forward rule for a call whose signature is known only at run time, with one bu
 per signature. One instance is safe to call from many threads: `lock` guards `cache`, and an
 unshared built rule is taken out of `cache` for each call, as in `LazyFRule`.
 """
+struct DynamicRulePool
+    template::Any
+    available::Vector{Any}
+end
+
 struct DynamicFRule{V}
     cache::V
     lock::ReentrantLock
@@ -675,12 +693,8 @@ struct DynamicFRule{V}
     world::UInt
 end
 
-function DynamicFRule(cache::V, debug_mode::Bool, world::UInt) where {V}
-    return DynamicFRule(cache, ReentrantLock(), debug_mode, world)
-end
-
 function DynamicFRule(debug_mode::Bool, world::UInt)
-    return DynamicFRule(Dict{Any,Any}(), debug_mode, world)
+    return DynamicFRule(Dict{Any,Any}(), ReentrantLock(), debug_mode, world)
 end
 
 # A fresh cache for each copy of an unshared derived rule, as for `LazyFRule`.
@@ -691,34 +705,25 @@ function (dynamic_rule::DynamicFRule)(args::Vararg{Dual,N}) where {N}
     # `Base._stable_typeof` must be used here, rather than `typeof` or `Mooncake._typeof`.
     # See DynamicDerivedRule for details, the same reasoning applies.
     sig = Tuple{map(Base._stable_typeof ∘ primal, args)...}
-    rule = @lock dynamic_rule.lock _take_rule!(dynamic_rule.cache, sig)
-    if rule === nothing
-        # Build at this rule's creation world, not the current one; see _call_owned! (#1218)
-        interp = get_interpreter(ForwardMode, dynamic_rule.world)
-        rule = build_frule(
-            interp, sig; debug_mode=dynamic_rule.debug_mode, skip_world_age_check=true
-        )
-        if _shared(rule)
-            @lock dynamic_rule.lock get!(dynamic_rule.cache, sig, rule)
+    entry = @lock dynamic_rule.lock get(dynamic_rule.cache, sig, nothing)
+    if entry === nothing
+        entry = lock(MOONCAKE_INFERENCE_LOCK) do
+            cached = @lock dynamic_rule.lock get(dynamic_rule.cache, sig, nothing)
+            if cached === nothing
+                interp = get_interpreter(ForwardMode, dynamic_rule.world)
+                template = build_frule(
+                    interp, sig; debug_mode=dynamic_rule.debug_mode, skip_world_age_check=true
+                )
+                cached = DynamicRulePool(template, Any[])
+                @lock dynamic_rule.lock dynamic_rule.cache[sig] = cached
+            end
+            cached
         end
     end
-    if _shared(rule)
-        return __call_rule(rule, args)
-    end
+    _shared(entry.template) && return __call_rule(entry.template, args)
+    rule = @lock dynamic_rule.lock isempty(entry.available) ? nothing : pop!(entry.available)
+    rule === nothing && (rule = _copy(entry.template))
     output = __call_rule(rule, args)
-    @lock dynamic_rule.lock get!(dynamic_rule.cache, sig, rule)
+    @lock dynamic_rule.lock push!(entry.available, rule)
     return output
-end
-
-"""
-    _take_rule!(cache::AbstractDict, sig::Type)
-
-The cached rule for `sig`, removed from `cache` when it is unshared; `nothing` if absent.
-"""
-function _take_rule!(cache::AbstractDict, sig::Type)
-    rule = get(cache, sig, nothing)
-    if rule !== nothing && !_shared(rule)
-        delete!(cache, sig)
-    end
-    return rule
 end
