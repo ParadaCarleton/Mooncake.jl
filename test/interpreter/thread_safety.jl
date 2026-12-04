@@ -7,6 +7,19 @@ sine(x) = sin(x) + x * x
 const dynamic_targets = Any[cubic]
 dynamic_call(x) = dynamic_targets[1](x)
 
+mutable struct StatefulForwardRule
+    calls::Int
+    entered::Channel{Nothing}
+    release::Channel{Nothing}
+end
+Mooncake._copy(rule::StatefulForwardRule) = StatefulForwardRule(0, rule.entered, rule.release)
+function (rule::StatefulForwardRule)(::Mooncake.Dual, x::Mooncake.Dual)
+    rule.calls += 1
+    put!(rule.entered, nothing)
+    take!(rule.release)
+    return Mooncake.Dual(Mooncake.primal(x)^3, 3 * Mooncake.primal(x)^2 * Mooncake.tangent(x))
+end
+
 end
 
 @test Threads.nthreads() > 1
@@ -99,7 +112,10 @@ end
     reverse_pool = only(values(reverse_rule.cache))
     forward_pool = only(values(forward_rule.cache))
     reverse_instance = only(reverse_pool.available)
-    forward_instance = isempty(forward_pool.available) ? nothing : only(forward_pool.available)
+    @test_throws ErrorException pullback(1.0)
+    @test only(reverse_pool.available) === reverse_instance
+    @test Mooncake._shared(forward_pool.template)
+    @test isempty(forward_pool.available)
     task = nothing
     lock(Mooncake.MOONCAKE_INFERENCE_LOCK)
     try
@@ -114,15 +130,45 @@ end
     end
     fetch(task)
     @test only(reverse_pool.available) === reverse_instance
-    if forward_instance !== nothing
-        @test only(forward_pool.available) === forward_instance
-    end
+    @test isempty(forward_pool.available)
     warm_allocations = @allocated begin
         _, pb = reverse_rule(reverse_args...)
         pb(1.0)
         forward_rule(forward_args...)
     end
     @info "Warm dynamic reverse and forward call allocations" bytes=warm_allocations
+end
+
+@testset "unshared forward rule pool" begin
+    count = Threads.nthreads()
+    entered = Channel{Nothing}(count)
+    release = Channel{Nothing}(count)
+    template = ThreadSafetyFixtures.StatefulForwardRule(0, entered, release)
+    pool = Mooncake.DynamicRulePool(template, Any[])
+    sig = Tuple{typeof(ThreadSafetyFixtures.cubic),Float64}
+    cache = Dict{Any,Any}(sig => pool)
+    rule = Mooncake.DynamicFRule(cache, false, Base.get_world_counter())
+    args = (Mooncake.zero_dual(ThreadSafetyFixtures.cubic), Mooncake.Dual(2.0, 1.0))
+    @test !Mooncake._shared(template)
+    tasks = [Threads.@spawn rule(args...) for _ in 1:count]
+    @test timedwait(() -> Base.n_avail(entered) == count, 60.0) == :ok
+    foreach(_ -> put!(release, nothing), 1:count)
+    @test all(task -> Mooncake.tangent(fetch(task)) ≈ 12.0, tasks)
+    @test length(pool.available) == count
+    @test all(instance -> instance.calls == 1, pool.available)
+    instances = copy(pool.available)
+    put!(release, nothing)
+    @test Mooncake.tangent(rule(args...)) ≈ 12.0
+    @test all(instance -> any(candidate -> candidate === instance, pool.available), instances)
+    @test sum(instance -> instance.calls, pool.available) == count + 1
+end
+
+@testset "dynamic rule cache constructors" begin
+    world = Base.get_world_counter()
+    for constructor in (Mooncake.DynamicFRule, Mooncake.DynamicDerivedRule)
+        cache = Dict{Any,Any}()
+        @test constructor(cache, false, world).cache === cache
+    end
 end
 
 @testset "dynamic HVP" begin

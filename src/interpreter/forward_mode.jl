@@ -242,9 +242,6 @@ function _generate_dual_ir(
     do_inline=true,
     do_optimize=true,
 )
-    # Reset id count. This ensures that the IDs generated are the same each time this
-    # function runs.
-
     # Grab code associated to the primal.
     primal_ir, _ = lookup_ir(interp, sig_or_mi)
     check_scopedvalue_entry(primal_ir)
@@ -692,6 +689,9 @@ struct DynamicFRule{V}
     debug_mode::Bool
     world::UInt
 end
+
+DynamicFRule(cache::V, debug_mode::Bool, world::UInt) where {V} =
+    DynamicFRule(cache, ReentrantLock(), debug_mode, world)
 
 function DynamicFRule(debug_mode::Bool, world::UInt)
     return DynamicFRule(Dict{Any,Any}(), ReentrantLock(), debug_mode, world)

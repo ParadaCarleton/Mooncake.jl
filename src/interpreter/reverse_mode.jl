@@ -2157,9 +2157,6 @@ function _generate_ir(
     do_optimize=true,
     noinline_primitive_rules=false,
 )
-    # Reset id count. This ensures that the IDs generated are the same each time this
-    # function runs.
-
     # Grab code associated to the primal.
     ir, _ = lookup_ir(interp, sig_or_mi)
     check_scopedvalue_entry(ir)
@@ -2797,6 +2794,9 @@ struct DynamicDerivedRule{V}
     debug_mode::Bool
     world::UInt
 end
+
+DynamicDerivedRule(cache::V, debug_mode::Bool, world::UInt) where {V} =
+    DynamicDerivedRule(cache, ReentrantLock(), debug_mode, world)
 
 function DynamicDerivedRule(debug_mode::Bool, world::UInt)
     return DynamicDerivedRule(Dict{Any,Any}(), ReentrantLock(), debug_mode, world)
