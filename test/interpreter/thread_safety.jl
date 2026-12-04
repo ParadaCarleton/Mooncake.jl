@@ -23,8 +23,11 @@ function dynamic_mutation(x)
     return y[1]
 end
 
+# Cold rule builds serialize on the inference lock; with coverage on, one build can take minutes.
+const COLD_WAIT_SECONDS = 600.0
+
 function take_with_timeout(channel::Channel)
-    timedwait(() -> isready(channel), 45.0; pollint=0.01) == :ok ||
+    timedwait(() -> isready(channel), COLD_WAIT_SECONDS; pollint=0.01) == :ok ||
         error("Timed out waiting on channel")
     return take!(channel)
 end
@@ -59,7 +62,7 @@ end
 
 end
 
-function await_tasks(predicate, tasks; timeout=45.0)
+function await_tasks(predicate, tasks; timeout=ThreadSafetyFixtures.COLD_WAIT_SECONDS)
     if timedwait(() -> predicate() || any(istaskfailed, tasks), timeout; pollint=0.01) != :ok ||
         !predicate()
         for task in tasks
