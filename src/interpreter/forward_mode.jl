@@ -671,18 +671,19 @@ function frule_type(
     return debug_mode ? DebugFRule{Tderived_rule} : Tderived_rule
 end
 
-"""
-    DynamicFRule(debug_mode, world)
-
-A forward rule for a call whose signature is known only at run time, with one built rule
-per signature. One instance is safe to call from many threads: `lock` guards `cache`, and an
-unshared built rule is taken out of `cache` for each call, as in `LazyFRule`.
-"""
 struct DynamicRulePool
     template::Any
     available::Vector{Any}
 end
 
+tangent_type(::Type{<:DynamicRulePool}) = NoTangent
+
+"""
+    DynamicFRule(debug_mode, world)
+
+A forward rule for a call whose signature is known only at run time.
+The lock guards each signature's pool of unshared rules.
+"""
 struct DynamicFRule{V}
     cache::V
     lock::ReentrantLock

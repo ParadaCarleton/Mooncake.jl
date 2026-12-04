@@ -2795,6 +2795,8 @@ struct DynamicDerivedRule{V}
     world::UInt
 end
 
+tangent_type(::Type{<:DynamicDerivedRule}) = NoTangent
+
 DynamicDerivedRule(cache::V, debug_mode::Bool, world::UInt) where {V} =
     DynamicDerivedRule(cache, ReentrantLock(), debug_mode, world)
 
@@ -2819,6 +2821,8 @@ struct PooledPullback{P,R}
     lock::ReentrantLock
     used::Threads.Atomic{Bool}
 end
+
+tangent_type(::Type{<:PooledPullback}) = NoTangent
 
 function (pb::PooledPullback)(args...)
     Threads.atomic_cas!(pb.used, false, true) && error("Pullback already called")

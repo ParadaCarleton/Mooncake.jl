@@ -314,22 +314,24 @@ end
 tangent_type(::Type{<:PooledFoRPullback}) = NoTangent
 @is_primitive DefaultCtx ForwardMode Tuple{PooledFoRPullback,Vararg}
 
-function (pb::PooledFoRPullback)(dy)
+function (pb::PooledFoRPullback)(dy...)
     Threads.atomic_cas!(pb.used, false, true) && error("Pullback already called")
-    result = primal(pb.pullback)(dy)
+    result = primal(pb.pullback)(dy...)
     @lock pb.lock push!(pb.pool.available, pb.rule)
     return result
 end
 
-function frule!!(pb::Dual{<:PooledFoRPullback}, dy::Dual)
+function frule!!(pb::Dual{<:PooledFoRPullback}, dy::Vararg{Dual,N}) where {N}
     pooled = primal(pb)
     Threads.atomic_cas!(pooled.used, false, true) && error("Pullback already called")
-    forward_rule = lock(MOONCAKE_INFERENCE_LOCK) do
-        interp = get_interpreter(ForwardMode, pooled.world)
-        sig = _typeof((primal(pooled.pullback), primal(dy)))
-        build_frule(interp, sig; debug_mode=pooled.debug_mode, skip_world_age_check=true)
+    sig = _typeof((primal(pooled.pullback), map(primal, dy)...))
+    forward_rule = get!(pooled.rule[3], sig) do
+        lock(MOONCAKE_INFERENCE_LOCK) do
+            interp = get_interpreter(ForwardMode, pooled.world)
+            build_frule(interp, sig; debug_mode=pooled.debug_mode, skip_world_age_check=true)
+        end
     end
-    result = __call_rule(forward_rule, (pooled.pullback, dy))
+    result = __call_rule(forward_rule, (pooled.pullback, dy...))
     @lock pooled.lock push!(pooled.pool.available, pooled.rule)
     return result
 end
@@ -338,7 +340,7 @@ end
 function frule!!(dynamic::Dual{<:DynamicDerivedRule}, args::Vararg{Dual,N}) where {N}
     dynamic_rule = primal(dynamic)
     sig = Tuple{map(arg -> Base._stable_typeof(primal(primal(arg))), args)...}
-    key = (sig, dynamic_rule.debug_mode)
+    key = (sig, Tuple{map(typeof, args)...}, dynamic_rule.debug_mode)
     pool = @lock dynamic_rule.lock get(dynamic_rule.cache, key, nothing)
     if pool === nothing
         pool = lock(MOONCAKE_INFERENCE_LOCK) do
@@ -372,17 +374,20 @@ function frule!!(dynamic::Dual{<:DynamicDerivedRule}, args::Vararg{Dual,N}) wher
             build_frule(interp, call_sig; debug_mode=dynamic_rule.debug_mode,
                         skip_world_age_check=true)
         end
-        owned = (rule_dual, forward_rule)
+        owned = (rule_dual, forward_rule, Dict{Any,Any}())
     end
-    rule_dual, forward_rule = owned
+    rule_dual, forward_rule, _ = owned
     output = __call_rule(forward_rule, (rule_dual, args...))
     result, pullback = primal(output)
-    result_tangent, pullback_tangent = tangent(output)
+    output_tangent = tangent(output)
+    result_tangent, pullback_tangent = output_tangent isa NoTangent ?
+        (NoTangent(), NoTangent()) : output_tangent
     pooled = PooledFoRPullback(
         Dual(pullback, pullback_tangent), owned, pool, dynamic_rule.lock,
         dynamic_rule.world, dynamic_rule.debug_mode, Threads.Atomic{Bool}(false)
     )
-    return Dual((result, pooled), (result_tangent, NoTangent()))
+    return Dual((result, pooled), result_tangent isa NoTangent ?
+        NoTangent() : (result_tangent, NoTangent()))
 end
 
 function rrule!!(

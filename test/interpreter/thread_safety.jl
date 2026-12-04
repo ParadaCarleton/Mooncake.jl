@@ -6,6 +6,10 @@ cubic(x) = x * x * x
 sine(x) = sin(x) + x * x
 const dynamic_targets = Any[cubic]
 dynamic_call(x) = dynamic_targets[1](x)
+const nondifferentiable_targets = Any[length]
+dynamic_length(x) = x[1]^nondifferentiable_targets[1](x)
+@noinline nested_cubic(x) = dynamic_call(x)
+type_argument(::Type, x) = x * x
 
 mutable struct StatefulForwardRule
     calls::Int
@@ -172,12 +176,24 @@ end
 end
 
 @testset "dynamic HVP" begin
-    f = ThreadSafetyFixtures.dynamic_call
-    cache = Mooncake.prepare_hvp_cache(f, 2.0)
-    primal, gradient, hvp = Mooncake.value_and_hvp!!(cache, f, 1.0, 2.0)
-    @test primal ≈ 8.0
-    @test gradient ≈ 12.0
-    @test hvp ≈ 12.0
+    for f in (ThreadSafetyFixtures.dynamic_call, ThreadSafetyFixtures.nested_cubic)
+        cache = Mooncake.prepare_hvp_cache(f, 2.0)
+        for _ in 1:2
+            primal, gradient, hvp = Mooncake.value_and_hvp!!(cache, f, 1.0, 2.0)
+            @test primal ≈ 8.0
+            @test gradient ≈ 12.0
+            @test hvp ≈ 12.0
+        end
+    end
+    f = ThreadSafetyFixtures.dynamic_length
+    x = [2.0, 3.0]
+    cache = Mooncake.prepare_hvp_cache(f, x)
+    for _ in 1:2
+        primal, gradient, hvp = Mooncake.value_and_hvp!!(cache, f, [1.0, 0.0], x)
+        @test primal ≈ 4.0
+        @test gradient ≈ [4.0, 0.0]
+        @test hvp ≈ [2.0, 0.0]
+    end
 end
 
 @testset "concurrent dynamic HVP" begin
@@ -207,7 +223,7 @@ end
             Threads.@spawn begin
                 x = Float64(index)
                 output = Mooncake.frule!!(
-                    Mooncake.Dual(dynamic_rule, Mooncake.NoTangent()),
+                    Mooncake.zero_dual(dynamic_rule),
                     Mooncake.zero_dual(Mooncake.zero_fcodual(target)),
                     Mooncake.zero_dual(Mooncake.zero_fcodual(x)),
                 )
@@ -228,6 +244,53 @@ end
         pool = only(values(dynamic_rule.cache))
         @test length(pool.available) == count
     end
+end
+
+@testset "warm dynamic HVP pullback" begin
+    dynamic_rule = Mooncake.DynamicDerivedRule(false, Base.get_world_counter())
+    function run_pullback()
+        output = Mooncake.frule!!(
+            Mooncake.zero_dual(dynamic_rule),
+            Mooncake.zero_dual(Mooncake.zero_fcodual(ThreadSafetyFixtures.cubic)),
+            Mooncake.zero_dual(Mooncake.zero_fcodual(2.0)),
+        )
+        _, pullback = Mooncake.primal(output)
+        derivative = Mooncake.frule!!(Mooncake.zero_dual(pullback), Mooncake.Dual(1.0, 0.0))
+        @test_throws ErrorException Mooncake.frule!!(
+            Mooncake.zero_dual(pullback), Mooncake.Dual(1.0, 0.0)
+        )
+        return Mooncake.primal(derivative)[2]
+    end
+    @test run_pullback() ≈ 12.0
+    lock(Mooncake.MOONCAKE_INFERENCE_LOCK)
+    try
+        task = Threads.@spawn run_pullback()
+        @test timedwait(() -> istaskdone(task), 10.0) == :ok
+    finally
+        unlock(Mooncake.MOONCAKE_INFERENCE_LOCK)
+    end
+    @test fetch(task) ≈ 12.0
+end
+
+@testset "dynamic HVP wrapper types" begin
+    dynamic_rule = Mooncake.DynamicDerivedRule(false, Base.get_world_counter())
+    type_arguments = (
+        Mooncake.CoDual{DataType,Mooncake.NoFData}(Float64, Mooncake.NoFData()),
+        Mooncake.CoDual(Float64, Mooncake.NoFData()),
+    )
+    for type_argument in (type_arguments..., type_arguments...)
+        output = Mooncake.frule!!(
+            Mooncake.zero_dual(dynamic_rule),
+            Mooncake.zero_dual(Mooncake.zero_fcodual(ThreadSafetyFixtures.type_argument)),
+            Mooncake.zero_dual(type_argument),
+            Mooncake.zero_dual(Mooncake.zero_fcodual(2.0)),
+        )
+        result, pullback = Mooncake.primal(output)
+        @test Mooncake.primal(result) ≈ 4.0
+        derivative = Mooncake.frule!!(Mooncake.zero_dual(pullback), Mooncake.Dual(1.0, 0.0))
+        @test Mooncake.primal(derivative)[3] ≈ 4.0
+    end
+    @test length(dynamic_rule.cache) == 2
 end
 
 @testset "concurrent dynamic reverse rules" begin
