@@ -1,6 +1,8 @@
 # Without this, zeroing the `@zero_derivative` return value below duals every cached rule.
 tangent_type(::Type{<:MooncakeInterpreter}) = NoTangent
 
+@zero_derivative MinimalCtx Tuple{typeof(lock),ReentrantLock} ForwardMode
+@zero_derivative MinimalCtx Tuple{typeof(unlock),ReentrantLock} ForwardMode
 @zero_derivative MinimalCtx Tuple{typeof(get_interpreter),Type{<:Mode}}
 @zero_derivative MinimalCtx Tuple{typeof(get_interpreter),Type{<:Mode},UInt}
 @zero_derivative MinimalCtx Tuple{
@@ -316,9 +318,7 @@ tangent_type(::Type{<:PooledFoRPullback}) = NoTangent
 
 function (pb::PooledFoRPullback)(dy...)
     Threads.atomic_cas!(pb.used, false, true) && error("Pullback already called")
-    result = primal(pb.pullback)(dy...)
-    @lock pb.lock push!(pb.pool.available, pb.rule)
-    return result
+    return primal(pb.pullback)(dy...)
 end
 
 function frule!!(pb::Dual{<:PooledFoRPullback}, dy::Vararg{Dual,N}) where {N}
@@ -363,6 +363,13 @@ function frule!!(dynamic::Dual{<:DynamicDerivedRule}, args::Vararg{Dual,N}) wher
             cached
         end
     end
+    canonical_args = map(args) do arg
+        codual = primal(arg)
+        if primal(codual) isa Type
+            return Dual(CoDual(primal(codual), tangent(codual)), tangent(arg))
+        end
+        return arg
+    end
     owned = @lock dynamic_rule.lock isempty(pool.available) ? nothing : pop!(pool.available)
     if owned === nothing
         rule, fwd_dc, rvs_dc = pool.template
@@ -370,14 +377,14 @@ function frule!!(dynamic::Dual{<:DynamicDerivedRule}, args::Vararg{Dual,N}) wher
             _for_rule_cached_dual(rule, fwd_dc, rvs_dc, dynamic_rule.debug_mode)
         forward_rule = lock(MOONCAKE_INFERENCE_LOCK) do
             interp = get_interpreter(ForwardMode, dynamic_rule.world)
-            call_sig = _typeof((primal(rule_dual), map(primal, args)...))
+            call_sig = _typeof((primal(rule_dual), map(primal, canonical_args)...))
             build_frule(interp, call_sig; debug_mode=dynamic_rule.debug_mode,
                         skip_world_age_check=true)
         end
         owned = (rule_dual, forward_rule, Dict{Any,Any}())
     end
     rule_dual, forward_rule, _ = owned
-    output = __call_rule(forward_rule, (rule_dual, args...))
+    output = __call_rule(forward_rule, (rule_dual, canonical_args...))
     result, pullback = primal(output)
     output_tangent = tangent(output)
     result_tangent, pullback_tangent = output_tangent isa NoTangent ?
