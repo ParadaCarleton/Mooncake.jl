@@ -8,6 +8,7 @@ module SkillUtils
 
 using ..Mooncake:
     CC,
+    MOONCAKE_INFERENCE_LOCK,
     IRCode,
     CFGBlock,
     _ircode_to_cfg_blocks,
