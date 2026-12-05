@@ -2089,6 +2089,16 @@ function build_derived_rrule(
 ) where {C}
     @nospecialize sig_or_mi sig
 
+    return with_build_ids() do
+        _build_derived_rrule(interp, sig_or_mi, sig, debug_mode)
+    end
+end
+
+function _build_derived_rrule(
+    interp::MooncakeInterpreter{C}, sig_or_mi, sig, debug_mode::Bool
+) where {C}
+    @nospecialize sig_or_mi sig
+
     # We don't have a hand-coded rule, so derived one.
     lock(MOONCAKE_INFERENCE_LOCK)
     try
@@ -2146,7 +2156,9 @@ end
 Used by `build_rrule`, and the various debugging tools: primal_ir, fwds_ir, adjoint_ir.
 """
 function generate_ir(args...; kwargs...)
-    return @lock MOONCAKE_INFERENCE_LOCK _generate_ir(args...; kwargs...)
+    return with_build_ids() do
+        _generate_ir(args...; kwargs...)
+    end
 end
 
 function _generate_ir(

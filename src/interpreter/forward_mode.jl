@@ -232,7 +232,9 @@ struct DualInfo
 end
 
 function generate_dual_ir(args...; kwargs...)
-    return @lock MOONCAKE_INFERENCE_LOCK _generate_dual_ir(args...; kwargs...)
+    return with_build_ids() do
+        _generate_dual_ir(args...; kwargs...)
+    end
 end
 
 function _generate_dual_ir(

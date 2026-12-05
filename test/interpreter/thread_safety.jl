@@ -102,6 +102,26 @@ end
     @test length(unique(Iterators.flatten(ids))) == 16000
 end
 
+@testset "build ID scope" begin
+    inspect() = Mooncake.SkillUtils.inspect_ir(ThreadSafetyFixtures.square, 2.0; optimize=false)
+    first_id(inspection) = first(inspection.stages[:cfg_blocks].ir).id
+    @test first_id(inspect()) == first_id(inspect())
+
+    Mooncake.with_build_ids() do
+        before = Mooncake.ID()
+        inspection = inspect()
+        after = Mooncake.ID()
+        @test first_id(inspection) != before
+        @test after.id < first_id(inspection).id < before.id
+    end
+
+    outside = Mooncake.ID()
+    concurrent = fetch_tasks([Threads.@spawn inspect() for _ in 1:4])
+    @test all(inspection -> first_id(inspection) == first_id(first(concurrent)), concurrent)
+    @test all(inspection -> first_id(inspection) != outside, concurrent)
+    @test Mooncake.ID() != outside
+end
+
 @testset "concurrent rule construction" begin
     functions = (ThreadSafetyFixtures.square, ThreadSafetyFixtures.cubic, ThreadSafetyFixtures.sine)
     slopes = (4.0, 12.0, cos(2.0) + 4.0)

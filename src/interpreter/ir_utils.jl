@@ -5,20 +5,36 @@
 #
 
 const _id_count = Threads.Atomic{Int64}(0)
+const _build_id_key = gensym(:mooncake_build_ids)
+
+function with_build_ids(f::F) where {F}
+    return lock(MOONCAKE_INFERENCE_LOCK) do
+        storage = task_local_storage()
+        haskey(storage, _build_id_key) && return f()
+        return task_local_storage(f, _build_id_key, Ref(Int64(-1)))
+    end
+end
 
 """
     ID()
 
-An `ID` (read: unique name) is just a wrapper around an `Int32`. Uniqueness is ensured via a
-global counter, which is incremented each time that an `ID` is created.
+An `ID` (read: unique name) wraps an `Int32`. Builds use a task-local counter.
+Other operations use a global counter. The counters use disjoint ranges.
 
 Single-threaded tests can reset the counter with `seed_id!`.
 """
 struct ID
     id::Int32
     function ID()
-        id = Threads.atomic_add!(_id_count, Int64(1))
-        id <= typemax(Int32) || error("ID counter exhausted")
+        counter = get(task_local_storage(), _build_id_key, nothing)
+        id = if counter === nothing
+            Threads.atomic_add!(_id_count, Int64(1))
+        else
+            current = counter[]
+            counter[] -= 1
+            current
+        end
+        typemin(Int32) <= id <= typemax(Int32) || error("ID counter exhausted")
         return new(Int32(id))
     end
 end

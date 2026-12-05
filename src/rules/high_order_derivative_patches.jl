@@ -149,7 +149,9 @@ end
 # First-call compilation helper: build a DerivedRule (+ dual callables + tangent) for
 # (interp, sig_or_mi, sig, debug_mode). Returns (rule, fwd_dc, rvs_dc, rule_tangent).
 function _compile_for_rule(args...)
-    return @lock MOONCAKE_INFERENCE_LOCK _compile_for_rule_locked(args...)
+    return with_build_ids() do
+        _compile_for_rule_locked(args...)
+    end
 end
 
 function _compile_for_rule_locked(
