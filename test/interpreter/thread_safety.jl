@@ -133,7 +133,7 @@ end
             Mooncake.dual_ir(sig)
             Mooncake.fwd_ir(sig)
             Mooncake.primal_ir(Mooncake.get_interpreter(Mooncake.ReverseMode), sig)
-            Mooncake.inspect_ir(ThreadSafetyFixtures.square, 2.0)
+            Mooncake.SkillUtils.inspect_ir(ThreadSafetyFixtures.square, 2.0)
             return true
         end
         results = fetch_tasks([tasks; inspector])
