@@ -583,17 +583,19 @@ cache epoch (e.g. a Lazy/Dynamic rule rebuilding at its stored prediction world)
 current caches; one before it gets a fresh, uncached interpreter.
 """
 function get_interpreter(mode::Type{<:Mode}, world::UInt)
-    current = get_interpreter(mode)
-    world == current.world && return current
-    world < current.cache_world && return MooncakeInterpreter(DefaultCtx, mode; world)
-    return MooncakeInterpreter(
-        DefaultCtx,
-        mode;
-        world,
-        code_cache=current.code_cache,
-        oc_cache=current.oc_cache,
-        cache_world=current.cache_world,
-    )
+    return lock(MOONCAKE_INFERENCE_LOCK) do
+        current = get_interpreter(mode)
+        world == current.world && return current
+        world < current.cache_world && return MooncakeInterpreter(DefaultCtx, mode; world)
+        return MooncakeInterpreter(
+            DefaultCtx,
+            mode;
+            world,
+            code_cache=current.code_cache,
+            oc_cache=current.oc_cache,
+            cache_world=current.cache_world,
+        )
+    end
 end
 
 """
@@ -709,6 +711,10 @@ After clearing, Mooncake re-derives rules from scratch on the next use. Only Jul
 is held permanently by the Julia runtime.
 """
 function empty_mooncake_caches!()
+    return @lock MOONCAKE_INFERENCE_LOCK _empty_mooncake_caches!()
+end
+
+function _empty_mooncake_caches!()
     for interp in values(GLOBAL_INTERPRETERS)
         empty!(interp.oc_cache)
         empty!(interp.code_cache)
