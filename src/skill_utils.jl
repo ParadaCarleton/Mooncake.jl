@@ -8,6 +8,7 @@ module SkillUtils
 
 using ..Mooncake:
     CC,
+    MOONCAKE_INFERENCE_LOCK,
     IRCode,
     CFGBlock,
     _ircode_to_cfg_blocks,
@@ -231,10 +232,9 @@ If the signature is primitive in the active mode, Mooncake would dispatch direct
 hand-written rule. In that case `inspect_ir` reports the primitive path in `notes` and
 does not force AD IR generation.
 """
+# Each stage's generate_ir opens its own ID scope, so stages match standalone builds.
 function inspect_ir(f, args...; kwargs...)
-    return with_build_ids() do
-        _inspect_ir(f, args...; kwargs...)
-    end
+    return @lock MOONCAKE_INFERENCE_LOCK _inspect_ir(f, args...; kwargs...)
 end
 
 function _inspect_ir(
