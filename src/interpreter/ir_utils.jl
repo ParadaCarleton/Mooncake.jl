@@ -9,8 +9,8 @@ const _build_id_key = gensym(:mooncake_build_ids)
 
 function with_build_ids(f::F) where {F}
     return lock(MOONCAKE_INFERENCE_LOCK) do
-        storage = task_local_storage()
-        haskey(storage, _build_id_key) && return f()
+        # Each build numbers its own IR from -1, as the old per-build `seed_id!` did; an enclosing
+        # build's counter resumes when this one returns.
         return task_local_storage(f, _build_id_key, Ref(Int64(-1)))
     end
 end

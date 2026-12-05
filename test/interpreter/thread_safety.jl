@@ -111,8 +111,8 @@ end
         before = Mooncake.ID()
         inspection = inspect()
         after = Mooncake.ID()
-        @test first_id(inspection) != before
-        @test after.id < first_id(inspection).id < before.id
+        @test first_id(inspection) == first_id(inspect())
+        @test after.id == before.id - 1
     end
 
     outside = Mooncake.ID()
