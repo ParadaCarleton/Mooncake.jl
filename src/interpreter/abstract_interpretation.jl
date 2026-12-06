@@ -662,7 +662,9 @@ The root `CodeInstance` whose validity stands for a rule of `sig_or_mi`.
 It is `nothing` before Julia 1.12, and for a signature that is not a dispatch tuple.
 Call it under `MOONCAKE_INFERENCE_LOCK`.
 """
-function rule_root(interp::MooncakeInterpreter, sig_or_mi::Union{Type,Core.MethodInstance})
+function rule_root(
+    interp::MooncakeInterpreter, sig_or_mi::Union{Type,Core.MethodInstance,MistyClosure}
+)
     @static if VERSION >= v"1.12-"
         sig = _get_sig(sig_or_mi)
         if Base.isdispatchtuple(sig)
