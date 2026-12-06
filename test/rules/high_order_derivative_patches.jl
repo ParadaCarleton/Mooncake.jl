@@ -298,14 +298,16 @@ end
     end
     @test hvp_now() ≈ [4.0]
     @eval for_rule_dispatched(x::Float64) = 3x
-    # Julia may invalidate the root anyway; a stale rule must never run.
-    reused = try
-        hvp_now()
-    catch error
-        error isa ArgumentError && occursin("compile it again", error.msg) || rethrow()
-        :invalidated
+    if VERSION >= v"1.12-"
+        # The root stays valid, so reuse takes the copy rebased to the new world.
+        @test Base.invokelatest() do
+            Mooncake.rule_valid(for_rule, Mooncake.get_interpreter(Mooncake.ReverseMode))
+        end
+        @test hvp_now() ≈ [6.0]
+    else
+        # Without a root, a rule holds only in its own world.
+        @test_throws "compile it again" hvp_now()
     end
-    @test reused === :invalidated || reused ≈ [6.0]
 end
 
 @testset "native HVP interface (prepare_hvp_cache + value_and_hvp!!)" begin
