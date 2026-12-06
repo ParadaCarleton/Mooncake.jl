@@ -28,8 +28,10 @@ end
 
 function build_frule(args...; debug_mode=false, silence_debug_messages=true)
     return @lock MOONCAKE_INFERENCE_LOCK build_frule(
-        get_interpreter(ForwardMode), _typeof(TestUtils.__get_primals(args));
-        debug_mode, silence_debug_messages
+        get_interpreter(ForwardMode),
+        _typeof(TestUtils.__get_primals(args));
+        debug_mode,
+        silence_debug_messages,
     )
 end
 
@@ -68,8 +70,11 @@ function build_frule(
 end
 
 function _build_frule(
-    interp::MooncakeInterpreter{C}, sig_or_mi;
-    debug_mode=false, silence_debug_messages=true, skip_world_age_check=false,
+    interp::MooncakeInterpreter{C},
+    sig_or_mi;
+    debug_mode=false,
+    silence_debug_messages=true,
+    skip_world_age_check=false,
 ) where {C}
     @nospecialize sig_or_mi
 
@@ -693,8 +698,9 @@ struct DynamicFRule{V}
     world::UInt
 end
 
-DynamicFRule(cache::V, debug_mode::Bool, world::UInt) where {V} =
+function DynamicFRule(cache::V, debug_mode::Bool, world::UInt) where {V}
     DynamicFRule(cache, ReentrantLock(), debug_mode, world)
+end
 
 function DynamicFRule(debug_mode::Bool, world::UInt)
     return DynamicFRule(Dict{Any,Any}(), ReentrantLock(), debug_mode, world)
@@ -715,7 +721,10 @@ function (dynamic_rule::DynamicFRule)(args::Vararg{Dual,N}) where {N}
             if cached === nothing
                 interp = get_interpreter(ForwardMode, dynamic_rule.world)
                 template = build_frule(
-                    interp, sig; debug_mode=dynamic_rule.debug_mode, skip_world_age_check=true
+                    interp,
+                    sig;
+                    debug_mode=dynamic_rule.debug_mode,
+                    skip_world_age_check=true,
                 )
                 cached = DynamicRulePool(template, Any[])
                 @lock dynamic_rule.lock dynamic_rule.cache[sig] = cached
@@ -724,7 +733,11 @@ function (dynamic_rule::DynamicFRule)(args::Vararg{Dual,N}) where {N}
         end
     end
     _shared(entry.template) && return __call_rule(entry.template, args)
-    rule = @lock dynamic_rule.lock isempty(entry.available) ? nothing : pop!(entry.available)
+    rule = @lock dynamic_rule.lock if isempty(entry.available)
+        nothing
+    else
+        pop!(entry.available)
+    end
     rule === nothing && (rule = _copy(entry.template))
     output = __call_rule(rule, args)
     @lock dynamic_rule.lock push!(entry.available, rule)

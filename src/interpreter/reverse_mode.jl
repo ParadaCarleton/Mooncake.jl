@@ -1999,7 +1999,9 @@ Helper method: Equivalent to
 `build_rrule(Mooncake.get_interpreter(ReverseMode), sig; kwargs...)`.
 """
 function build_rrule(sig::Type{<:Tuple}; kwargs...)
-    return @lock MOONCAKE_INFERENCE_LOCK build_rrule(get_interpreter(ReverseMode), sig; kwargs...)
+    return @lock MOONCAKE_INFERENCE_LOCK build_rrule(
+        get_interpreter(ReverseMode), sig; kwargs...
+    )
 end
 
 struct DerivedRuleInfo
@@ -2038,8 +2040,11 @@ function build_rrule(
 end
 
 function _build_rrule(
-    interp::MooncakeInterpreter{C}, sig_or_mi;
-    debug_mode=false, silence_debug_messages=true, skip_world_age_check=false,
+    interp::MooncakeInterpreter{C},
+    sig_or_mi;
+    debug_mode=false,
+    silence_debug_messages=true,
+    skip_world_age_check=false,
 ) where {C}
     @nospecialize sig_or_mi
 
@@ -2809,8 +2814,9 @@ end
 
 tangent_type(::Type{<:DynamicDerivedRule}) = NoTangent
 
-DynamicDerivedRule(cache::V, debug_mode::Bool, world::UInt) where {V} =
+function DynamicDerivedRule(cache::V, debug_mode::Bool, world::UInt) where {V}
     DynamicDerivedRule(cache, ReentrantLock(), debug_mode, world)
+end
 
 function DynamicDerivedRule(debug_mode::Bool, world::UInt)
     return DynamicDerivedRule(Dict{Any,Any}(), ReentrantLock(), debug_mode, world)
@@ -2859,7 +2865,10 @@ function (dynamic_rule::DynamicDerivedRule)(args::Vararg{Any,N}) where {N}
             if cached === nothing
                 interp = get_interpreter(ReverseMode, dynamic_rule.world)
                 template = build_rrule(
-                    interp, sig; debug_mode=dynamic_rule.debug_mode, skip_world_age_check=true
+                    interp,
+                    sig;
+                    debug_mode=dynamic_rule.debug_mode,
+                    skip_world_age_check=true,
                 )
                 cached = DynamicRulePool(template, Any[])
                 @lock dynamic_rule.lock dynamic_rule.cache[sig] = cached
@@ -2868,10 +2877,15 @@ function (dynamic_rule::DynamicDerivedRule)(args::Vararg{Any,N}) where {N}
         end
     end
     _stateless_dynamic_rrule(entry.template) && return __call_rule(entry.template, args)
-    rule = @lock dynamic_rule.lock isempty(entry.available) ? nothing : pop!(entry.available)
+    rule = @lock dynamic_rule.lock if isempty(entry.available)
+        nothing
+    else
+        pop!(entry.available)
+    end
     rule === nothing && (rule = _copy(entry.template))
     result, pullback = __call_rule(rule, args)
-    return result, PooledPullback(pullback, rule, entry, dynamic_rule.lock, Threads.Atomic{Bool}(false))
+    return result,
+    PooledPullback(pullback, rule, entry, dynamic_rule.lock, Threads.Atomic{Bool}(false))
 end
 
 """

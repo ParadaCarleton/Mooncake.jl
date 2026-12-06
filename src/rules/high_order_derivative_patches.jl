@@ -238,12 +238,18 @@ function (cache::LazyFoRRule{Trule,Tfwd,Trvs})(
     # compiled IR (inside a fixed-grad_f closure), so the inner signature is
     # invariant for its lifetime. debug_mode is checked below because the cached rule
     # layout differs between DebugRRule and plain DerivedRule.
-    entry = @lock cache.lock isdefined(cache, :rule) ?
-        (cache.rule, cache.fwd_dual_callable, cache.rvs_dual_callable) : nothing
+    entry = @lock cache.lock if isdefined(cache, :rule)
+        (cache.rule, cache.fwd_dual_callable, cache.rvs_dual_callable)
+    else
+        nothing
+    end
     if entry === nothing
         entry = lock(MOONCAKE_INFERENCE_LOCK) do
-            cached = @lock cache.lock isdefined(cache, :rule) ?
-                (cache.rule, cache.fwd_dual_callable, cache.rvs_dual_callable) : nothing
+            cached = @lock cache.lock if isdefined(cache, :rule)
+                (cache.rule, cache.fwd_dual_callable, cache.rvs_dual_callable)
+            else
+                nothing
+            end
             if cached === nothing
                 rule, fwd_dc, rvs_dc, _ = _compile_for_rule(
                     primal(_interp), primal(_sig_or_mi), primal(_sig), debug_mode
@@ -260,10 +266,10 @@ function (cache::LazyFoRRule{Trule,Tfwd,Trvs})(
     end
     rule, fwd_dc, rvs_dc = entry
     if debug_mode != (rule isa DebugRRule)
-            error(
-                "LazyFoRRule cache hit with debug_mode=$debug_mode but cached rule is " *
-                "$(typeof(rule)); debug_mode must be consistent across calls.",
-            )
+        error(
+            "LazyFoRRule cache hit with debug_mode=$debug_mode but cached rule is " *
+            "$(typeof(rule)); debug_mode must be consistent across calls.",
+        )
     end
     return _for_rule_cached_dual(rule, fwd_dc, rvs_dc, debug_mode)
 end
@@ -330,7 +336,9 @@ function frule!!(pb::Dual{<:PooledFoRPullback}, dy::Vararg{Dual,N}) where {N}
     forward_rule = get!(pooled.rule[3], sig) do
         lock(MOONCAKE_INFERENCE_LOCK) do
             interp = get_interpreter(ForwardMode, pooled.world)
-            build_frule(interp, sig; debug_mode=pooled.debug_mode, skip_world_age_check=true)
+            build_frule(
+                interp, sig; debug_mode=pooled.debug_mode, skip_world_age_check=true
+            )
         end
     end
     result = __call_rule(forward_rule, (pooled.pullback, dy...))
@@ -350,8 +358,12 @@ function frule!!(dynamic::Dual{<:DynamicDerivedRule}, args::Vararg{Dual,N}) wher
             if cached === nothing
                 interp = get_interpreter(ReverseMode, dynamic_rule.world)
                 if is_primitive(DefaultCtx, ReverseMode, sig, interp.world)
-                    rule = build_rrule(interp, sig; debug_mode=dynamic_rule.debug_mode,
-                                       skip_world_age_check=true)
+                    rule = build_rrule(
+                        interp,
+                        sig;
+                        debug_mode=dynamic_rule.debug_mode,
+                        skip_world_age_check=true,
+                    )
                     template = (rule, nothing, nothing)
                 else
                     rule, fwd_dc, rvs_dc, _ = _compile_for_rule(
@@ -375,13 +387,20 @@ function frule!!(dynamic::Dual{<:DynamicDerivedRule}, args::Vararg{Dual,N}) wher
     owned = @lock dynamic_rule.lock isempty(pool.available) ? nothing : pop!(pool.available)
     if owned === nothing
         rule, fwd_dc, rvs_dc = pool.template
-        rule_dual = fwd_dc === nothing ? zero_dual(rule) :
+        rule_dual = if fwd_dc === nothing
+            zero_dual(rule)
+        else
             _for_rule_cached_dual(rule, fwd_dc, rvs_dc, dynamic_rule.debug_mode)
+        end
         forward_rule = lock(MOONCAKE_INFERENCE_LOCK) do
             interp = get_interpreter(ForwardMode, dynamic_rule.world)
             call_sig = _typeof((primal(rule_dual), map(primal, canonical_args)...))
-            build_frule(interp, call_sig; debug_mode=dynamic_rule.debug_mode,
-                        skip_world_age_check=true)
+            build_frule(
+                interp,
+                call_sig;
+                debug_mode=dynamic_rule.debug_mode,
+                skip_world_age_check=true,
+            )
         end
         owned = (rule_dual, forward_rule, Dict{Any,Any}())
     end
@@ -389,14 +408,21 @@ function frule!!(dynamic::Dual{<:DynamicDerivedRule}, args::Vararg{Dual,N}) wher
     output = __call_rule(forward_rule, (rule_dual, canonical_args...))
     result, pullback = primal(output)
     output_tangent = tangent(output)
-    result_tangent, pullback_tangent = output_tangent isa NoTangent ?
-        (NoTangent(), NoTangent()) : output_tangent
+    result_tangent, pullback_tangent =
+        output_tangent isa NoTangent ? (NoTangent(), NoTangent()) : output_tangent
     pooled = PooledFoRPullback(
-        Dual(pullback, pullback_tangent), owned, pool, dynamic_rule.lock,
-        dynamic_rule.world, dynamic_rule.debug_mode, Threads.Atomic{Bool}(false)
+        Dual(pullback, pullback_tangent),
+        owned,
+        pool,
+        dynamic_rule.lock,
+        dynamic_rule.world,
+        dynamic_rule.debug_mode,
+        Threads.Atomic{Bool}(false),
     )
-    return Dual((result, pooled), result_tangent isa NoTangent ?
-        NoTangent() : (result_tangent, NoTangent()))
+    return Dual(
+        (result, pooled),
+        result_tangent isa NoTangent ? NoTangent() : (result_tangent, NoTangent()),
+    )
 end
 
 function rrule!!(

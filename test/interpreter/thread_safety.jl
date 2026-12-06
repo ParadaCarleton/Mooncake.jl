@@ -41,7 +41,9 @@ function (rule::CapturedForwardRule)(::Mooncake.Dual, x::Mooncake.Dual)
     return Mooncake.Dual(2 * Mooncake.primal(x), 2 * Mooncake.tangent(x))
 end
 Mooncake._copy(::CapturedForwardRule) = CapturedForwardRule([0])
-Mooncake.@is_primitive Mooncake.DefaultCtx Mooncake.ForwardMode Tuple{typeof(stateful_primitive),Float64}
+Mooncake.@is_primitive Mooncake.DefaultCtx Mooncake.ForwardMode Tuple{
+    typeof(stateful_primitive),Float64
+}
 function Mooncake.build_primitive_frule(::Type{<:Tuple{typeof(stateful_primitive),Float64}})
     return CapturedForwardRule([0])
 end
@@ -52,19 +54,23 @@ mutable struct StatefulForwardRule
     entered::Channel{Nothing}
     release::Channel{Nothing}
 end
-Mooncake._copy(rule::StatefulForwardRule) = StatefulForwardRule(0, rule.entered, rule.release)
+function Mooncake._copy(rule::StatefulForwardRule)
+    StatefulForwardRule(0, rule.entered, rule.release)
+end
 function (rule::StatefulForwardRule)(::Mooncake.Dual, x::Mooncake.Dual)
     rule.calls += 1
     put!(rule.entered, nothing)
     ThreadSafetyFixtures.take_with_timeout(rule.release)
-    return Mooncake.Dual(Mooncake.primal(x)^3, 3 * Mooncake.primal(x)^2 * Mooncake.tangent(x))
+    return Mooncake.Dual(
+        Mooncake.primal(x)^3, 3 * Mooncake.primal(x)^2 * Mooncake.tangent(x)
+    )
 end
 
 end
 
 function await_tasks(predicate, tasks; timeout=ThreadSafetyFixtures.COLD_WAIT_SECONDS)
-    if timedwait(() -> predicate() || any(istaskfailed, tasks), timeout; pollint=0.01) != :ok ||
-        !predicate()
+    if timedwait(() -> predicate() || any(istaskfailed, tasks), timeout; pollint=0.01) !=
+       :ok || !predicate()
         for task in tasks
             println(stderr, "Task: ", task, " exceptions and backtraces:")
             if istaskfailed(task)
@@ -103,7 +109,9 @@ end
 end
 
 @testset "build ID scope" begin
-    inspect() = Mooncake.SkillUtils.inspect_ir(ThreadSafetyFixtures.square, 2.0; optimize=false)
+    inspect() = Mooncake.SkillUtils.inspect_ir(
+        ThreadSafetyFixtures.square, 2.0; optimize=false
+    )
     first_id(inspection) = first(inspection.stages[:cfg_blocks].ir).id
     @test first_id(inspect()) == first_id(inspect())
 
@@ -123,7 +131,9 @@ end
 end
 
 @testset "concurrent rule construction" begin
-    functions = (ThreadSafetyFixtures.square, ThreadSafetyFixtures.cubic, ThreadSafetyFixtures.sine)
+    functions = (
+        ThreadSafetyFixtures.square, ThreadSafetyFixtures.cubic, ThreadSafetyFixtures.sine
+    )
     slopes = (4.0, 12.0, cos(2.0) + 4.0)
     curvatures = (2.0, 12.0, 2.0 - sin(2.0))
     for _ in 1:3
@@ -140,11 +150,16 @@ end
                     forward_cache, (f, Mooncake.zero_tangent(f)), (x, 1.0)
                 )
                 hvp_cache = Mooncake.prepare_hvp_cache(f, x)
-                hvp_value, hvp_gradient, hvp = Mooncake.value_and_hvp!!(hvp_cache, f, 1.0, x)
-                return primal_value ≈ f(x) && gradient[2] ≈ slopes[function_index] &&
-                    forward_value ≈ f(x) && derivative ≈ slopes[function_index] &&
-                    hvp_value ≈ f(x) && hvp_gradient ≈ slopes[function_index] &&
-                    hvp ≈ curvatures[function_index]
+                hvp_value, hvp_gradient, hvp = Mooncake.value_and_hvp!!(
+                    hvp_cache, f, 1.0, x
+                )
+                return primal_value ≈ f(x) &&
+                       gradient[2] ≈ slopes[function_index] &&
+                       forward_value ≈ f(x) &&
+                       derivative ≈ slopes[function_index] &&
+                       hvp_value ≈ f(x) &&
+                       hvp_gradient ≈ slopes[function_index] &&
+                       hvp ≈ curvatures[function_index]
             end
         end
         inspector = Threads.@spawn begin
@@ -183,7 +198,8 @@ end
                 ThreadSafetyFixtures.take_with_timeout(finish)
                 expected = target === sin ? cos(x) : 3x^2
                 Mooncake.primal(result) ≈ target(x) &&
-                    pullback(1.0)[2] ≈ expected && Mooncake.tangent(forward) ≈ expected
+                    pullback(1.0)[2] ≈ expected &&
+                    Mooncake.tangent(forward) ≈ expected
             end
         end
         await_tasks(() -> Base.n_avail(arrived) == count, tasks)
@@ -198,7 +214,9 @@ end
 @testset "warm dynamic rule reuse" begin
     reverse_rule = Mooncake.DynamicDerivedRule(false, Base.get_world_counter())
     forward_rule = Mooncake.DynamicFRule(false, Base.get_world_counter())
-    reverse_args = (Mooncake.zero_fcodual(ThreadSafetyFixtures.cubic), Mooncake.zero_fcodual(2.0))
+    reverse_args = (
+        Mooncake.zero_fcodual(ThreadSafetyFixtures.cubic), Mooncake.zero_fcodual(2.0)
+    )
     forward_args = (Mooncake.zero_dual(ThreadSafetyFixtures.cubic), Mooncake.Dual(2.0, 1.0))
     _, pullback = reverse_rule(reverse_args...)
     pullback(1.0)
@@ -255,13 +273,17 @@ end
     instances = copy(pool.available)
     put!(release, nothing)
     @test Mooncake.tangent(rule(args...)) ≈ 12.0
-    @test all(instance -> any(candidate -> candidate === instance, pool.available), instances)
+    @test all(
+        instance -> any(candidate -> candidate === instance, pool.available), instances
+    )
     @test sum(instance -> instance.calls, pool.available) == count + 1
 end
 
 @testset "cold and warm unshared derived forward rule" begin
     rule = Mooncake.DynamicFRule(false, Base.get_world_counter())
-    args = (Mooncake.zero_dual(ThreadSafetyFixtures.unshared_target), Mooncake.Dual(2.0, 1.0))
+    args = (
+        Mooncake.zero_dual(ThreadSafetyFixtures.unshared_target), Mooncake.Dual(2.0, 1.0)
+    )
     @test Mooncake.tangent(rule(args...)) ≈ 2.0
     pool = only(values(rule.cache))
     @test pool.template isa Mooncake.DerivedFRule
@@ -321,7 +343,9 @@ end
         result, pullback = Mooncake.primal(output)
         @test Mooncake.primal(result) === nothing
         @test Mooncake.tangent(output) isa Mooncake.NoTangent
-        Mooncake.frule!!(Mooncake.zero_dual(pullback), Mooncake.zero_dual(Mooncake.NoRData()))
+        Mooncake.frule!!(
+            Mooncake.zero_dual(pullback), Mooncake.zero_dual(Mooncake.NoRData())
+        )
         config = Mooncake.Config(; debug_mode, silence_debug_messages=true)
         cache = Mooncake.prepare_hvp_cache(f, 2.0; config)
         for _ in 1:2
@@ -335,8 +359,10 @@ end
 
 @testset "primal HVP pullback discards rule" begin
     rule = Mooncake.DynamicDerivedRule(false, Base.get_world_counter())
-    args = (Mooncake.zero_dual(Mooncake.zero_fcodual(ThreadSafetyFixtures.cubic)),
-            Mooncake.zero_dual(Mooncake.zero_fcodual(2.0)))
+    args = (
+        Mooncake.zero_dual(Mooncake.zero_fcodual(ThreadSafetyFixtures.cubic)),
+        Mooncake.zero_dual(Mooncake.zero_fcodual(2.0)),
+    )
     output = Mooncake.frule!!(Mooncake.zero_dual(rule), args...)
     _, pullback = Mooncake.primal(output)
     @test pullback(1.0)[2] ≈ 12.0
@@ -474,7 +500,8 @@ end
         Threads.@spawn begin
             x = Float64(index)
             result, pullback = dynamic_rule(
-                Mooncake.zero_fcodual(ThreadSafetyFixtures.cubic), Mooncake.zero_fcodual(x)
+                Mooncake.zero_fcodual(ThreadSafetyFixtures.cubic),
+                Mooncake.zero_fcodual(x),
             )
             return Mooncake.primal(result) ≈ x^3 && pullback(1.0)[2] ≈ 3x^2
         end
