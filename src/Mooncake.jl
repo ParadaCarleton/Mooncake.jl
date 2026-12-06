@@ -261,7 +261,9 @@ include("public.jl")
 end
 #! format: on
 
-@public Config, value_and_pullback!!, prepare_pullback_cache
+@public Config,
+value_and_pullback!!, prepare_pullback_cache, compile_for_rule,
+CompiledFoRRule
 @public Dual
 
 # Public, exported

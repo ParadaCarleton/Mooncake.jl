@@ -174,10 +174,138 @@ end
 end
 
 @testset "get_inner_rrule is forward-over-reverse only" begin
-    for_rule = Mooncake.compile_for_rule(x -> sum(x .* x), [1.0, 2.0])
+    for_rule = Mooncake.DerivedFoRRule(
+        Mooncake.compile_for_rule(x -> sum(x .* x), [1.0, 2.0])
+    )
     @test_throws "forward-over-reverse only" Mooncake.rrule!!(
         zero_fcodual(Mooncake.get_inner_rrule), zero_fcodual(for_rule)
     )
+end
+
+# Redefined by the world test below, so a rule over it goes stale.
+for_rule_scale(x::AbstractVector{<:Real}) = 2.0
+for_rule_scaled(x::AbstractVector{<:Real}) = for_rule_scale(x) * sum(x .* x)
+
+# Five methods put the dynamic call past inference's method limit, so a new method leaves the root valid.
+for_rule_dispatched(x::Real) = 2x
+for_rule_dispatched(x::Int8) = x
+for_rule_dispatched(x::Int16) = x
+for_rule_dispatched(x::Int32) = x
+for_rule_dispatched(x::Int64) = x
+function for_rule_dynamic(x::AbstractVector{<:Real})
+    for_rule_dispatched(Base.inferencebarrier(x[1])) * x[1]
+end
+for_rule_unrelated(x::Real) = x
+
+@testset "prepare_hvp_cache reuses a compiled for_rule across closures and shapes" begin
+    # One closure type with different captures and input lengths: H = Diagonal(2a).
+    weighted(a::AbstractVector{<:Real}) = (x::AbstractVector{<:Real}) -> sum(a .* x .* x)
+    a, b = [1.0, 2.0], [3.0, 4.0, 5.0]
+    for_rule = Mooncake.compile_for_rule(weighted(a), [0.5, 0.5])
+    for (weights, x, v) in
+        ((a, [0.3, -0.7], [1.0, 2.0]), (b, [0.1, 0.2, 0.3], [1.0, 0.0, -1.0]))
+        f = weighted(weights)
+        cache = Mooncake.prepare_hvp_cache(f, x; for_rule)
+        value, gradient, hvp = Mooncake.value_and_hvp!!(cache, f, v, x)
+        @test value ≈ sum(weights .* x .* x)
+        @test gradient ≈ 2 .* weights .* x
+        @test hvp ≈ 2 .* weights .* v
+    end
+    hessian_cache = Mooncake.prepare_hessian_cache(weighted(b), [0.1, 0.2, 0.3]; for_rule)
+    _, _, hessian = Mooncake.value_gradient_and_hessian!!(
+        hessian_cache, weighted(b), [0.1, 0.2, 0.3]
+    )
+    @test hessian ≈ Diagonal(2 .* b)
+    @test_throws "was compiled for" Mooncake.prepare_hvp_cache(
+        (x::AbstractVector{<:Real}) -> sum(x), [1.0]; for_rule
+    )
+    @test_throws "was compiled for" Mooncake.prepare_hvp_cache(
+        weighted(a), [1, 2]; for_rule
+    )
+    @test_throws "debug_mode=false, not true" Mooncake.prepare_hvp_cache(
+        weighted(a), [1.0, 2.0]; for_rule, config=Mooncake.Config(; debug_mode=true)
+    )
+    @test_throws "requires at least one x argument" Mooncake.prepare_hvp_cache(weighted(a))
+    @test_throws "requires at least one x argument" Mooncake.prepare_hessian_cache(
+        weighted(a)
+    )
+end
+
+@testset "copies share their callees' forward-over-reverse compiles" begin
+    lazy = Mooncake.LazyFoRRule{Nothing,Nothing,Nothing}()
+    dynamic = Mooncake.DynamicFoRRule()
+    @test Mooncake._copy((lazy, dynamic)) === (lazy, dynamic)
+    if VERSION >= v"1.11-"
+        interp = Mooncake.get_interpreter(Mooncake.ReverseMode)
+        moved = Mooncake.copy_rule_at(interp, (lazy, dynamic))
+        @test moved[1] !== lazy && moved[2] !== dynamic
+    end
+end
+
+@testset "caches that share one for_rule run concurrently" begin
+    weighted(a::AbstractVector{<:Real}) = (x::AbstractVector{<:Real}) -> sum(a .* x .* x)
+    for_rule = Mooncake.compile_for_rule(weighted([1.0, 1.0]), [1.0, 1.0])
+    hvps = map(1:8) do lane
+        Threads.@spawn begin
+            f = weighted([lane, 1.0])
+            cache = Mooncake.prepare_hvp_cache(f, [0.5, 0.5]; for_rule)
+            [
+                last(Mooncake.value_and_hvp!!(cache, f, [1.0, 0.0], [0.5, 0.5])) for
+                _ in 1:200
+            ]
+        end
+    end
+    @test all(all(≈([2.0 * lane, 0.0]), fetch(hvps[lane])) for lane in eachindex(hvps))
+end
+
+@testset "a for_rule over a redefined method must be compiled again" begin
+    for_rule = Mooncake.compile_for_rule(for_rule_scaled, [1.0])
+    @test last(
+        Mooncake.value_and_hvp!!(
+            Mooncake.prepare_hvp_cache(for_rule_scaled, [1.0]; for_rule),
+            for_rule_scaled,
+            [1.0],
+            [1.0],
+        ),
+    ) ≈ [4.0]
+    @eval for_rule_scale(x::AbstractVector{<:Real}) = 3.0
+    @test_throws "compile it again" Base.invokelatest(
+        Mooncake.prepare_hvp_cache, for_rule_scaled, [1.0]; for_rule
+    )
+end
+
+@testset "a for_rule over an added rrule!! must be compiled again" begin
+    for_rule = Mooncake.compile_for_rule(for_rule_scaled, [1.0])
+    @eval Mooncake.rrule!!(
+        ::Mooncake.CoDual{typeof(for_rule_unrelated)}, x::Mooncake.CoDual
+    ) = nothing
+    @test_throws "compile it again" Base.invokelatest(
+        Mooncake.prepare_hvp_cache, for_rule_scaled, [1.0]; for_rule
+    )
+end
+
+@testset "a for_rule reused in a later world dispatches to that world's methods" begin
+    for_rule = Mooncake.compile_for_rule(for_rule_dynamic, [1.0])
+    function hvp_now()
+        cache = Base.invokelatest(
+            Mooncake.prepare_hvp_cache, for_rule_dynamic, [1.0]; for_rule
+        )
+        return last(
+            Base.invokelatest(
+                Mooncake.value_and_hvp!!, cache, for_rule_dynamic, [1.0], [1.0]
+            ),
+        )
+    end
+    @test hvp_now() ≈ [4.0]
+    @eval for_rule_dispatched(x::Float64) = 3x
+    # Julia may invalidate the root anyway; a stale rule must never run.
+    reused = try
+        hvp_now()
+    catch error
+        error isa ArgumentError && occursin("compile it again", error.msg) || rethrow()
+        :invalidated
+    end
+    @test reused === :invalidated || reused ≈ [6.0]
 end
 
 @testset "native HVP interface (prepare_hvp_cache + value_and_hvp!!)" begin

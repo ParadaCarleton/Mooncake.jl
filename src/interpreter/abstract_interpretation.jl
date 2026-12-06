@@ -650,15 +650,26 @@ in its own world only.
 """
 function register_rule_root!(interp::MooncakeInterpreter, key::ClosureCacheKey, sig_or_mi)
     delete!(interp.code_cache.roots, key)
+    root = rule_root(interp, sig_or_mi)
+    root === nothing || (interp.code_cache.roots[key] = root)
+    return nothing
+end
+
+"""
+    rule_root(interp::MooncakeInterpreter, sig_or_mi)
+
+The root `CodeInstance` whose validity stands for a rule of `sig_or_mi`.
+It is `nothing` before Julia 1.12, and for a signature that is not a dispatch tuple.
+Call it under `MOONCAKE_INFERENCE_LOCK`.
+"""
+function rule_root(interp::MooncakeInterpreter, sig_or_mi::Union{Type,Core.MethodInstance})
     @static if VERSION >= v"1.12-"
         sig = _get_sig(sig_or_mi)
         if Base.isdispatchtuple(sig)
             atype = Tuple{typeof(root_call),sig.parameters...}
             mi = CC.specialize_method(only(methods(root_call)), atype, Core.svec())
             ci = CC.typeinf_ext(interp, mi, CC.SOURCE_MODE_NOT_REQUIRED)
-            if ci isa Core.CodeInstance
-                interp.code_cache.roots[key] = ci
-            end
+            ci isa Core.CodeInstance && return ci
         end
     end
     return nothing

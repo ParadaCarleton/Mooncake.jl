@@ -2208,6 +2208,20 @@ end
     return primal(output), tangent(output)
 end
 
+"""
+A forward-over-reverse rule from [`compile_for_rule`](@ref). No cache runs it: each cache runs its own copy.
+`parts` is `(; rule, fwd_dc, rvs_dc)`, or `nothing` for a reverse-mode primitive.
+`sig`, `debug_mode`, `world`, `root` and `stamp` (a `rule_extension_stamp`) say where it holds.
+"""
+struct CompiledFoRRule{P}
+    parts::P
+    sig::Type
+    debug_mode::Bool
+    world::UInt
+    root::Union{Nothing,Core.CodeInstance}
+    stamp::Union{Nothing,Tuple{UInt,UInt,Int}}
+end
+
 # `fwd_cache` is the derivative cache for `grad_f`. For non-primitive `f`, the compiled
 # inner rrule is built once at prep and lives in the `DerivedFoRRule` captured by `grad_f`.
 """
@@ -2285,10 +2299,14 @@ end
 end
 
 """
-    prepare_hvp_cache(f, x...; config=Mooncake.Config())
+    prepare_hvp_cache(f, x...; config=Mooncake.Config(), for_rule=nothing)
 
 Prepare a cache for computing Hessian-vector products (HVPs) of `f`. Returns an `HVPCache`
 for use with [`value_and_hvp!!`](@ref).
+
+`for_rule` reuses a [`compile_for_rule`](@ref) result for an `f` and `x...` of the same types, and skips the compile.
+`nothing` compiles a new rule. A reused rule must match the signature, `config.debug_mode` and the current methods.
+Each cache runs its own copy of the rule, so caches that share one `for_rule` can run concurrently.
 
 `f` must map `x...` to a scalar. Multiple arguments are supported: see
 [`value_and_hvp!!`](@ref) for the calling convention.
@@ -2315,9 +2333,18 @@ true
 ```
 """
 @unstable @inline function prepare_hvp_cache(
-    f::F, x::Vararg{Any,N}; config=Config()
+    f::F,
+    x::Vararg{Any,N};
+    config=Config(),
+    for_rule::Union{Nothing,CompiledFoRRule}=nothing,
 ) where {F,N}
     N == 0 && throw(ArgumentError("prepare_hvp_cache requires at least one x argument"))
+    compiled = if for_rule === nothing
+        compile_for_rule(f, x...; debug_mode=config.debug_mode)
+    else
+        checked_for_rule(for_rule, _typeof((f, x...)), config.debug_mode)
+    end
+    for_rule = DerivedFoRRule(compiled)
     # Built even on the derived path, which bypasses `grad_cache.rule`: it validates that
     # `f` returns an `IEEEFloat` and supplies the tangent buffers and `output_spec` below.
     grad_cache = prepare_gradient_cache(f, x...; config)
@@ -2327,8 +2354,6 @@ true
     # them leaks reverse-mode primitives (e.g. inlined `IdDict()`) into the forward IR.
     # `DerivedFoRRule{Nothing}` instead means `f` is itself a reverse-mode primitive: no
     # derived rule to carry, so those branches below use `grad_cache.rule` directly.
-    for_rule = compile_for_rule(f, x...; debug_mode=config.debug_mode)
-
     # The derived branches capture only these buffers: capturing `grad_cache` would make
     # `zero_tangent(grad_f)` build dual callables over MistyClosure IR it never runs.
     tangents = grad_cache.tangents
@@ -2484,7 +2509,7 @@ end
 end
 
 """
-    prepare_hessian_cache(f, x...; config=Mooncake.Config())
+    prepare_hessian_cache(f, x...; config=Mooncake.Config(), for_rule=nothing)
 
 Return a cache for computing `f(x...)`, gradients `∇f`, and the Hessian (or Hessian
 blocks) of `f` via [`value_gradient_and_hessian!!`](@ref). Returns an [`HVPCache`](@ref),
@@ -2520,11 +2545,14 @@ Mooncake.value_gradient_and_hessian!!(cache, f, x)
 ```
 """
 @unstable @inline function prepare_hessian_cache(
-    f::F, x::Vararg{Any,N}; config=Config()
+    f::F,
+    x::Vararg{Any,N};
+    config=Config(),
+    for_rule::Union{Nothing,CompiledFoRRule}=nothing,
 ) where {F,N}
     N == 0 && throw(ArgumentError("prepare_hessian_cache requires at least one x argument"))
     T = _validate_hessian_arguments(x...)
-    base = prepare_hvp_cache(f, x...; config)
+    base = prepare_hvp_cache(f, x...; config, for_rule)
     return HVPCache(
         base.f,
         base.grad_f,

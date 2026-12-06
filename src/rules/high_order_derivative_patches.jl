@@ -14,9 +14,9 @@ tangent_type(::Type{<:MooncakeInterpreter}) = NoTangent
     typeof(build_derived_rrule),MooncakeInterpreter{C},Any,Any,Bool
 } where {C}
 
-# `DerivedFoRRule{D}` (near `compile_for_rule`) holds one `Dual(rule, rule_tangent)` and
-# reuses it across calls, safe because the rule's Stacks self-reset within each
-# forward+reverse pass; `D === Nothing` is the primitive-passthrough sentinel.
+# `DerivedFoRRule{D}` (near `compile_for_rule`) holds one cache's copy of a `CompiledFoRRule`.
+# It reuses that `Dual` across calls: the Stacks self-reset within each forward+reverse pass.
+# `D === Nothing` is the primitive-passthrough sentinel.
 # `LazyFoRRule` / `DynamicFoRRule` are the frule for `build_derived_rrule`, returning a
 # fresh `Dual` per call with Stacks cloned via `_for_rule_cached_dual`, since nested AD can
 # re-enter the rule before the previous call's Stacks have self-reset.
@@ -61,10 +61,10 @@ mutable struct DynamicFoRRule
     DynamicFoRRule() = new(Dict{Tuple{Any,Bool},Tuple{Any,Any,Any}}(), ReentrantLock())
 end
 
-# A copied forward rule (see `build_frule`) starts with empty caches; these rules hold
-# per-call state, so `_shared` is false for them.
-_copy(::P) where {P<:LazyFoRRule} = P()
-_copy(::DynamicFoRRule) = DynamicFoRRule()
+# These caches hold compiled templates behind a lock, and each call returns a fresh copy of
+# one. So copies share the cache and its compiles; only a world move (`copy_rule_at`) empties it.
+_copy(x::P) where {P<:LazyFoRRule} = rebasing() ? P() : x
+_copy(x::DynamicFoRRule) = rebasing() ? DynamicFoRRule() : x
 
 @generated function __build_primitive_frule(
     sig::Type{<:Tuple{typeof(build_derived_rrule),MooncakeInterpreter{C},SMI,S,Bool}}
@@ -448,15 +448,72 @@ end
 struct DerivedFoRRule{D}
     rule_dual::D
 end
-function compile_for_rule(f, x...; debug_mode::Bool=false)
+
+"""
+A fresh copy of `compiled` for one cache: new stacks and tangent, shared compiled code.
+A copy in a later world rebuilds its lazy and dynamic callees there, as `shared_rule_at` does.
+"""
+function DerivedFoRRule(compiled::CompiledFoRRule)
+    compiled.parts === nothing && return DerivedFoRRule{Nothing}(nothing)
+    interp = get_interpreter(ReverseMode)
+    parts = if interp.world == compiled.world
+        compiled.parts
+    else
+        copy_rule_at(interp, compiled.parts)
+    end
+    return DerivedFoRRule(
+        _for_rule_cached_dual(parts.rule, parts.fwd_dc, parts.rvs_dc, compiled.debug_mode)
+    )
+end
+
+"""
+    compile_for_rule(f, x...; debug_mode=false)
+
+Compile the forward-over-reverse rule that [`prepare_hvp_cache`](@ref) builds for `f` at `x...`.
+Pass it as `prepare_hvp_cache`'s `for_rule` to skip this compile for another `f` and `x...` of the same types.
+"""
+function compile_for_rule(f::F, x::Vararg{Any,N}; debug_mode::Bool=false) where {F,N}
     sig = _typeof((f, x...))
     interp = get_interpreter(ReverseMode)
-    if is_primitive(DefaultCtx, ReverseMode, sig, interp.world)
-        return DerivedFoRRule{Nothing}(nothing)
+    root = lock(() -> rule_root(interp, sig), MOONCAKE_INFERENCE_LOCK)
+    stamp = root === nothing ? nothing : rule_extension_stamp()
+    parts = if is_primitive(DefaultCtx, ReverseMode, sig, interp.world)
+        nothing
+    else
+        rule, fwd_dc, rvs_dc, _ = _compile_for_rule(interp, sig, sig, debug_mode)
+        (; rule, fwd_dc, rvs_dc)
     end
-    rule, _, _, rule_tangent = _compile_for_rule(interp, sig, sig, debug_mode)
-    return DerivedFoRRule(Dual(rule, rule_tangent))
+    return CompiledFoRRule(parts, sig, debug_mode, interp.world, root, stamp)
 end
+
+"""
+Whether `rule` holds in `interp`'s world. That is its own world, or a later one where its root stays valid.
+In a later world, its `rule_extension_stamp` must also be unchanged, as in `successor_interpreter`.
+"""
+function rule_valid(rule::CompiledFoRRule, interp::MooncakeInterpreter)
+    rule.world == interp.world && return true
+    rule.root === nothing && return false
+    rule.stamp == rule_extension_stamp() || return false
+    return valid_in_worlds(rule.root, CC.WorldRange(interp.world))
+end
+
+"""`rule` once it matches `sig`, `debug_mode` and the current world; throws `ArgumentError` naming the mismatch."""
+function checked_for_rule(rule::CompiledFoRRule, sig::Type, debug_mode::Bool)
+    rule.sig === sig ||
+        throw(ArgumentError("`for_rule` was compiled for $(rule.sig), not $sig"))
+    rule.debug_mode == debug_mode || throw(
+        ArgumentError(
+            "`for_rule` was compiled with debug_mode=$(rule.debug_mode), not $debug_mode",
+        ),
+    )
+    rule_valid(rule, get_interpreter(ReverseMode)) || throw(
+        ArgumentError(
+            "`for_rule` was compiled in world $(rule.world); a method it calls changed, so compile it again",
+        ),
+    )
+    return rule
+end
+
 tangent_type(::Type{<:DerivedFoRRule}) = NoTangent
 
 get_inner_rrule(r::DerivedFoRRule{<:Dual}) = primal(r.rule_dual)
