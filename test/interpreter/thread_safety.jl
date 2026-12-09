@@ -513,7 +513,7 @@ end
 @static if VERSION >= v"1.11.0"
     @testset "code instances keep a Mooncake owner" begin
         # A `nothing` owner shares reservations with native inference and can deadlock it.
-        owner_target(x) = sin(x) * x + 3x
+        owner_target(x::T) where {T<:Number} = sin(x) * x + 3x
         Mooncake.build_rrule(Tuple{typeof(owner_target),Float64})
         interp = Mooncake.get_interpreter(Mooncake.ReverseMode)
         owner = Mooncake.CC.cache_owner(interp)
