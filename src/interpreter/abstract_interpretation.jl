@@ -179,7 +179,14 @@ end
     get_inference_world(interp::CC.AbstractInterpreter) = CC.get_world_counter(interp)
 else
     CC.get_inference_world(interp::MooncakeInterpreter) = interp.world
-    CC.cache_owner(::MooncakeInterpreter) = nothing
+    """
+        MooncakeCacheOwner{C,M}()
+
+    Owner token of the code instances a `MooncakeInterpreter{C,M}` infers. A shared `nothing`
+    owner lets Mooncake reserve native code instances and deadlock with native inference.
+    """
+    struct MooncakeCacheOwner{C,M} end
+    CC.cache_owner(::MooncakeInterpreter{C,M}) where {C,M} = MooncakeCacheOwner{C,M}()
     get_inference_world(interp::CC.AbstractInterpreter) = CC.get_inference_world(interp)
 end
 

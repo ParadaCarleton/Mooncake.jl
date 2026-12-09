@@ -509,3 +509,17 @@ end
     results = fetch_tasks(tasks)
     @test all(results)
 end
+
+@static if VERSION >= v"1.11.0"
+    @testset "code instances keep a Mooncake owner" begin
+        # A `nothing` owner shares reservations with native inference and can deadlock it.
+        owner_target(x::T) where {T<:Number} = sin(x) * x + 3x
+        Mooncake.build_rrule(Tuple{typeof(owner_target),Float64})
+        interp = Mooncake.get_interpreter(Mooncake.ReverseMode)
+        owner = Mooncake.CC.cache_owner(interp)
+        @test owner isa Mooncake.MooncakeCacheOwner{Mooncake.DefaultCtx,Mooncake.ReverseMode}
+        instances = collect(values(interp.code_cache.dict))
+        @test !isempty(instances)
+        @test all(ci -> ci.owner === owner, instances)
+    end
+end
