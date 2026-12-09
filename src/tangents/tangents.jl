@@ -387,6 +387,8 @@ tangent_type(::Type{Core.MethodInstance}) = NoTangent
 
 tangent_type(::Type{Core.Binding}) = NoTangent
 
+tangent_type(::Type{Core.BindingPartition}) = NoTangent
+
 tangent_type(::Type{Core.Compiler.InferenceState}) = NoTangent
 
 tangent_type(::Type{Core.Compiler.Timings.Timing}) = NoTangent
