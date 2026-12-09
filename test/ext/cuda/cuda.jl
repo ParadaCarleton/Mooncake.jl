@@ -159,6 +159,20 @@ end
             @test p_copy == p2
         end
 
+        @testset "prepare_pullback_cache with a CuArray output" begin
+            head_sq(x, n) = x[1:n] .^ 2
+            x = CuArray([1.0, 2.0, 3.0])
+            cache = Mooncake.prepare_pullback_cache(head_sq, x, 3)
+            # Needs both CuArray methods; the shrunken call below needs the size check.
+            _, (_, dx, _) = Mooncake.value_and_pullback!!(
+                cache, CUDA.ones(Float64, 3), head_sq, x, 3
+            )
+            @test Array(dx) == [2.0, 4.0, 6.0]
+            @test_throws Mooncake.PreparedCacheSpecError Mooncake.value_and_pullback!!(
+                cache, CUDA.ones(Float64, 2), head_sq, x, 2
+            )
+        end
+
         @testset "$f ($T, distribution=$distribution) restores arrays but not the RNG" for (
             f, T, distribution
         ) in vcat(
@@ -891,6 +905,11 @@ end
             case(_bcast_sum_sin, _rand(rng, 8, 4)),
             case(_bcast_sum_exp, _rand(rng, 8, 4)),
             case(_bcast_sum_abs2, _rand(rng, Float32, 16)),
+            # A lazy broadcast reduced without materialising it first (#1498)
+            case(
+                x -> sum(Broadcast.instantiate(Broadcast.broadcasted(*, x, x)); dims=1),
+                _rand(rng, Float32, 8, 4),
+            ),
             # sum(f, ::CuFloatArray) — Float32 variant
             case(_sum_f_sin, _rand(rng, Float32, 16)),
             # sum(f, ::CuComplexArray) — 2-wide Duals, f:ℂ→ℝ and f:ℂ→ℂ
@@ -1317,6 +1336,11 @@ end
             case(_vcat_cu_sum, _rand(rng, Float32, 8), _rand(rng, Float32, 4)),
             case(_vcat_cu_sum, _rand(rng, Float32, 8, 3), _rand(rng, Float32, 4, 3)),
             case(_vcat_cu_sum, _rand(rng, Float64, 6), _rand(rng, Float64, 6)),
+            primitive_case(reduce, vcat, [_rand(rng, Float64, 4), _rand(rng, Float64, 2)]),
+            primitive_case(reduce, vcat, [_rand(rng, ComplexF64, n) for n in (3, 2)]),
+            let x = _rand(rng, Float64, 3)  # a repeated chunk receives every slice
+                primitive_case(reduce, vcat, [x, _rand(rng, Float64, 2), x])
+            end,
             # hcat on CuArrays
             case(_hcat_cu_sum, _rand(rng, Float32, 4, 3), _rand(rng, Float32, 4, 2)),
             case(_hcat_cu_sum, _rand(rng, Float64, 4, 3), _rand(rng, Float64, 4, 2)),
@@ -2280,6 +2304,13 @@ end
                     z -> sum(maximum(abs, z; dims=1)),
                     (x32,),
                     (; msg=r"not yet differentiable"),
+                ),
+                (
+                    284,
+                    "maximum of a lazy broadcast",
+                    z -> maximum(Broadcast.instantiate(Broadcast.broadcasted(*, z, z))),
+                    (x32,),
+                    (; msg=r"lazy CuArray broadcast only supports"),
                 ),
                 (
                     225,
