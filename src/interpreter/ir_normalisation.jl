@@ -204,8 +204,10 @@ end
 foreigncall_library_name(lib) = Symbol(lib)
 @static if isdefined(Base.Libc.Libdl, :LazyLibrary)
     function foreigncall_library_name(lib::Base.Libc.Libdl.LazyLibrary)
-        # File name only: a compiled rule must match after a system image moves to another directory.
-        return Symbol(basename(Base.Libc.Libdl.dlpath(lib)))
+        path = Base.Libc.Libdl.dlpath(lib)
+        # A library of Julia's own loads by file name, so its rules still match once a system image moves.
+        bundled = startswith(normpath(path), joinpath(dirname(Sys.BINDIR), ""))
+        return Symbol(bundled ? basename(path) : path)
     end
 end
 __extract_foreigncall_name(x::QuoteNode) = __extract_foreigncall_name(x.value)
