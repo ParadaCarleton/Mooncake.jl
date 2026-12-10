@@ -206,7 +206,8 @@ foreigncall_library_name(lib) = Symbol(lib)
     function foreigncall_library_name(lib::Base.Libc.Libdl.LazyLibrary)
         path = Base.Libc.Libdl.dlpath(lib)
         # A library of Julia's own loads by file name, so its rules still match once a system image moves.
-        bundled = startswith(normpath(path), joinpath(dirname(Sys.BINDIR), ""))
+        runtime = Base.Libc.Libdl.dlpath("libjulia-internal")
+        bundled = dirname(normpath(path)) == dirname(normpath(runtime))
         return Symbol(bundled ? basename(path) : path)
     end
 end
