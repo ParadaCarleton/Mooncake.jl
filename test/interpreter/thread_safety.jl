@@ -517,7 +517,8 @@ end
         Mooncake.build_rrule(Tuple{typeof(owner_target),Float64})
         interp = Mooncake.get_interpreter(Mooncake.ReverseMode)
         owner = Mooncake.CC.cache_owner(interp)
-        @test owner isa Mooncake.MooncakeCacheOwner{Mooncake.DefaultCtx,Mooncake.ReverseMode}
+        @test owner isa
+            Mooncake.MooncakeCacheOwner{Mooncake.DefaultCtx,Mooncake.ReverseMode}
         instances = collect(values(interp.code_cache.dict))
         @test !isempty(instances)
         @test all(ci -> ci.owner === owner, instances)
