@@ -204,7 +204,8 @@ end
 foreigncall_library_name(lib) = Symbol(lib)
 @static if isdefined(Base.Libc.Libdl, :LazyLibrary)
     function foreigncall_library_name(lib::Base.Libc.Libdl.LazyLibrary)
-        return Symbol(Base.Libc.Libdl.dlpath(lib))
+        # File name only: a compiled rule must match after a system image moves to another directory.
+        return Symbol(basename(Base.Libc.Libdl.dlpath(lib)))
     end
 end
 __extract_foreigncall_name(x::QuoteNode) = __extract_foreigncall_name(x.value)

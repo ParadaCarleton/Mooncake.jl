@@ -24,7 +24,7 @@
                 Base.Libc.Libdl.dlpath(BLAS.libblastrampoline)
             )
             @test Mooncake.__extract_foreigncall_name((:foo, lib)) ===
-                Val((:foo, Symbol(Base.Libc.Libdl.dlpath(lib))))
+                Val((:foo, Symbol(basename(Base.Libc.Libdl.dlpath(lib)))))
         end
 
         foreigncall = Expr(
