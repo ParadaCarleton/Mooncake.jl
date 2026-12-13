@@ -6,12 +6,7 @@ using DispatchDoctor: allow_unstable
     @test zero_codual(5.0) == CoDual(5.0, 0.0)
 
     @testset "the box of $value matches the type declared for its kind" for value in (
-        Float64,
-        Union{Int,Float64},
-        Vector,
-        Union{},
-        Core.Typeof(Float64),
-        Type{Float64},
+        Float64, Union{Int,Float64}, Vector, Union{}, Core.Typeof(Float64), Type{Float64}
     )
         # A runtime `typeof(value)` cannot infer; the dispatch doctor run would reject it.
         allow_unstable() do
