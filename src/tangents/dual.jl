@@ -36,7 +36,8 @@ randn_dual(rng::AbstractRNG, x) = Dual(x, randn_tangent(rng, x))
 @unstable function dual_type(::Type{P}) where {P}
     @isdefined(P) || return Dual
     P == Union{} && return Union{}
-    P == DataType && return Dual
+    # A kind (`DataType`, `Union`, `TypeEq`, ...): its values are types, boxed as `Dual{Type{x}}`.
+    P <: Type && isconcretetype(P) && return Dual
     P isa Union && return Union{dual_type(P.a),dual_type(P.b)}
     # Use `isa` not `<:`: generators like `NTuple{N,Int} where N` are instances of
     # UnionAll but not subtypes of it (`NTuple{N,Int} where N <: UnionAll` is false).

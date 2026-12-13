@@ -1,7 +1,25 @@
+using DispatchDoctor: allow_unstable
+
 @testset "codual" begin
     @test CoDual(5.0, 4.0) isa CoDual{Float64,Float64}
     @test CoDual(Float64, NoTangent()) isa CoDual{Type{Float64},NoTangent}
     @test zero_codual(5.0) == CoDual(5.0, 0.0)
+
+    @testset "the box of $value matches the type declared for its kind" for value in (
+        Float64,
+        Union{Int,Float64},
+        Vector,
+        Union{},
+        Core.Typeof(Float64),
+        Type{Float64},
+    )
+        # A runtime `typeof(value)` cannot infer; the dispatch doctor run would reject it.
+        allow_unstable() do
+            @test zero_codual(value) isa codual_type(typeof(value))
+            @test Mooncake.zero_fcodual(value) isa Mooncake.fcodual_type(typeof(value))
+            @test Mooncake.zero_dual(value) isa Mooncake.dual_type(typeof(value))
+        end
+    end
 
     @testset "$P" for (P, D, F) in Any[
         (Float64, CoDual{Float64,Float64}, CoDual{Float64,NoFData}),

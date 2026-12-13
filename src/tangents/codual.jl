@@ -60,7 +60,8 @@ uninit_codual(x) = CoDual(x, uninit_tangent(x))
 
 function _codual_internal(::Type{P}, f::F, extractor::E) where {P,F,E}
     P == Union{} && return Union{}
-    P == DataType && return CoDual
+    # A kind (`DataType`, `Union`, `TypeEq`, ...): its values are types, boxed as `CoDual{Type{x}}`.
+    P <: Type && isconcretetype(P) && return CoDual
     P isa Union && return Union{f(P.a),f(P.b)}
     # Use `isa` not `<:`: generators like `NTuple{N,Int} where N` are instances of
     # UnionAll but not subtypes of it (`NTuple{N,Int} where N <: UnionAll` is false).
