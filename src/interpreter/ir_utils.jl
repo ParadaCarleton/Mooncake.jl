@@ -110,6 +110,14 @@ function __line_numbers_to_block_numbers!(insts::Vector{Any}, cfg::CC.CFG)
     return insts
 end
 
+"""
+    _lookup(d::Dict{K}, x) where {K}
+
+The entry of `d` for `x`, or `x` itself if it has none. The arguments of an `Expr` have many
+types. This compiles `get` for keys of type `K` alone.
+"""
+_lookup(d::Dict{K}, @nospecialize(x)) where {K} = x isa K ? get(d, x, x) : x
+
 stmt_field_name() = @static VERSION < v"1.11" ? :inst : :stmt
 
 """

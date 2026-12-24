@@ -378,23 +378,23 @@ function _ssa_to_ids(d::SSAToIdDict, inst::NewInstruction)
     return NewInstruction(inst; stmt=_ssa_to_ids(d, inst.stmt))
 end
 function _ssa_to_ids(d::SSAToIdDict, x::ReturnNode)
-    return isdefined(x, :val) ? ReturnNode(get(d, x.val, x.val)) : x
+    return isdefined(x, :val) ? ReturnNode(_lookup(d, x.val)) : x
 end
-_ssa_to_ids(d::SSAToIdDict, x::Expr) = Expr(x.head, map(a -> get(d, a, a), x.args)...)
-_ssa_to_ids(d::SSAToIdDict, x::PiNode) = PiNode(get(d, x.val, x.val), get(d, x.typ, x.typ))
+_ssa_to_ids(d::SSAToIdDict, x::Expr) = Expr(x.head, Any[_lookup(d, a) for a in x.args]...)
+_ssa_to_ids(d::SSAToIdDict, x::PiNode) = PiNode(_lookup(d, x.val), _lookup(d, x.typ))
 _ssa_to_ids(d::SSAToIdDict, x::QuoteNode) = x
-_ssa_to_ids(d::SSAToIdDict, x) = x
+_ssa_to_ids(d::SSAToIdDict, @nospecialize(x)) = x
 function _ssa_to_ids(d::SSAToIdDict, x::PhiNode)
     new_values = Vector{Any}(undef, length(x.values))
     for n in eachindex(x.values)
         if isassigned(x.values, n)
-            new_values[n] = get(d, x.values[n], x.values[n])
+            new_values[n] = _lookup(d, x.values[n])
         end
     end
     return PhiNode(x.edges, new_values)
 end
 _ssa_to_ids(d::SSAToIdDict, x::GotoNode) = x
-_ssa_to_ids(d::SSAToIdDict, x::GotoIfNot) = GotoIfNot(get(d, x.cond, x.cond), x.dest)
+_ssa_to_ids(d::SSAToIdDict, x::GotoIfNot) = GotoIfNot(_lookup(d, x.cond), x.dest)
 
 """
     _block_nums_to_ids(insts::InstVector, cfg::CC.CFG)::Tuple{Vector{ID}, InstVector}
@@ -416,7 +416,7 @@ function _block_num_to_ids(d::BlockNumToIdDict, x::PhiNode)
 end
 _block_num_to_ids(d::BlockNumToIdDict, x::GotoNode) = IDGotoNode(d[x.label])
 _block_num_to_ids(d::BlockNumToIdDict, x::GotoIfNot) = IDGotoIfNot(x.cond, d[x.dest])
-_block_num_to_ids(d::BlockNumToIdDict, x) = x
+_block_num_to_ids(d::BlockNumToIdDict, @nospecialize(x)) = x
 
 #
 # Converting from a vector of CFGBlocks to IRCode
@@ -538,22 +538,22 @@ Like `_ssas_to_ids`, but in reverse. Converts IDs to SSAValues / (integers corre
 to ssas).
 """
 _to_ssas(d::Dict, inst::NewInstruction) = NewInstruction(inst; stmt=_to_ssas(d, inst.stmt))
-_to_ssas(d::Dict, x::ReturnNode) = isdefined(x, :val) ? ReturnNode(get(d, x.val, x.val)) : x
-_to_ssas(d::Dict, x::Expr) = Expr(x.head, map(a -> get(d, a, a), x.args)...)
-_to_ssas(d::Dict, x::PiNode) = PiNode(get(d, x.val, x.val), get(d, x.typ, x.typ))
+_to_ssas(d::Dict, x::ReturnNode) = isdefined(x, :val) ? ReturnNode(_lookup(d, x.val)) : x
+_to_ssas(d::Dict, x::Expr) = Expr(x.head, Any[_lookup(d, a) for a in x.args]...)
+_to_ssas(d::Dict, x::PiNode) = PiNode(_lookup(d, x.val), _lookup(d, x.typ))
 _to_ssas(d::Dict, x::QuoteNode) = x
-_to_ssas(d::Dict, x) = x
+_to_ssas(d::Dict, @nospecialize(x)) = x
 function _to_ssas(d::Dict, x::IDPhiNode)
     new_values = Vector{Any}(undef, length(x.values))
     for n in eachindex(x.values)
         if isassigned(x.values, n)
-            new_values[n] = get(d, x.values[n], x.values[n])
+            new_values[n] = _lookup(d, x.values[n])
         end
     end
     return PhiNode(map(e -> Int32(getindex(d, e).id), x.edges), new_values)
 end
 _to_ssas(d::Dict, x::IDGotoNode) = GotoNode(d[x.label].id)
-_to_ssas(d::Dict, x::IDGotoIfNot) = GotoIfNot(get(d, x.cond, x.cond), d[x.dest].id)
+_to_ssas(d::Dict, x::IDGotoIfNot) = GotoIfNot(_lookup(d, x.cond), d[x.dest].id)
 
 """
     _cfg_remove_double_edges(blks::Vector{CFGBlock})::Vector{CFGBlock}
@@ -738,27 +738,29 @@ For example, if `x = ReturnNode(ID(5))`, then this function sets `d[ID(5)] = tru
 """
 function _find_id_uses!(d::Dict{ID,Bool}, x::Expr)
     for arg in x.args
-        in(arg, keys(d)) && setindex!(d, true, arg)
+        _mark_used!(d, arg)
     end
 end
-function _find_id_uses!(d::Dict{ID,Bool}, x::IDGotoIfNot)
-    return in(x.cond, keys(d)) && setindex!(d, true, x.cond)
-end
+_find_id_uses!(d::Dict{ID,Bool}, x::IDGotoIfNot) = _mark_used!(d, x.cond)
 _find_id_uses!(::Dict{ID,Bool}, ::IDGotoNode) = nothing
-function _find_id_uses!(d::Dict{ID,Bool}, x::PiNode)
-    return in(x.val, keys(d)) && setindex!(d, true, x.val)
-end
+_find_id_uses!(d::Dict{ID,Bool}, x::PiNode) = _mark_used!(d, x.val)
 function _find_id_uses!(d::Dict{ID,Bool}, x::IDPhiNode)
     v = x.values
     for n in eachindex(v)
-        isassigned(v, n) && in(v[n], keys(d)) && setindex!(d, true, v[n])
+        isassigned(v, n) && _mark_used!(d, v[n])
     end
 end
 function _find_id_uses!(d::Dict{ID,Bool}, x::ReturnNode)
-    return isdefined(x, :val) && in(x.val, keys(d)) && setindex!(d, true, x.val)
+    return isdefined(x, :val) && _mark_used!(d, x.val)
 end
 _find_id_uses!(d::Dict{ID,Bool}, x::QuoteNode) = nothing
-_find_id_uses!(d::Dict{ID,Bool}, x) = nothing
+_find_id_uses!(d::Dict{ID,Bool}, @nospecialize(x)) = nothing
+
+# Set the entry of `d` for `x` to `true` if `x` is one of its `ID`s.
+function _mark_used!(d::Dict{ID,Bool}, @nospecialize(x))
+    x isa ID && haskey(d, x) && (d[x] = true)
+    return nothing
+end
 
 """
     _is_reachable(blks::Vector{CFGBlock})::Vector{Bool}
@@ -832,7 +834,7 @@ Puts `data` into `p`, and returns the `id` associated to it. This `id` should be
 be available during the forwards- and reverse-passes of AD, and it should further be assumed
 that the value associated to this `id` is always `data`.
 """
-function add_data!(p::SharedDataPairs, data::Any)::ID
+function add_data!(p::SharedDataPairs, @nospecialize(data))::ID
     id = ID()
     push!(p.pairs, (id, data))
     return id
@@ -853,7 +855,7 @@ then the output of this function is
 (5.0, "hello")
 ```
 """
-shared_data_tuple(p::SharedDataPairs)::Tuple = tuple(map(last, p.pairs)...)
+shared_data_tuple(p::SharedDataPairs)::Tuple = tuple(Any[pair[2] for pair in p.pairs]...)
 
 """
     shared_data_stmts(p::SharedDataPairs, zero_coduals=false)::Vector{IDInstPair}
@@ -875,7 +877,8 @@ IDInstPair[
 ```
 """
 function shared_data_stmts(p::SharedDataPairs, zero_coduals::Bool=false)::Vector{IDInstPair}
-    return map(enumerate(p.pairs)) do (n, pair)
+    return map(eachindex(p.pairs)) do n
+        pair = p.pairs[n]
         getter = if zero_coduals && pair[2] isa CoDual && _may_have_fdata(tangent(pair[2]))
             get_zeroed_shared_data_field
         else
@@ -1103,7 +1106,7 @@ reverse data for `x`. If `x` is not an `Argument` or `ID`, then `nothing` is ret
 """
 get_rev_data_id(info::ADInfo, x::Argument) = info.arg_rdata_ref_ids[x]
 get_rev_data_id(info::ADInfo, x::ID) = info.ssa_rdata_ref_ids[x]
-get_rev_data_id(::ADInfo, ::Any) = nothing
+get_rev_data_id(::ADInfo, @nospecialize(x)) = nothing
 
 """
     reverse_data_ref_stmts(info::ADInfo)
@@ -1219,7 +1222,7 @@ end
 Increment by `1` the `n` field of any `Argument`s present in `stmt`.
 Used in `make_ad_stmts!`.
 """
-inc_args(x::Expr) = Expr(x.head, map(__inc, x.args)...)
+inc_args(x::Expr) = Expr(x.head, Any[__inc(a) for a in x.args]...)
 inc_args(x::ReturnNode) = isdefined(x, :val) ? ReturnNode(__inc(x.val)) : x
 inc_args(x::Union{GotoIfNot,IDGotoIfNot}) = typeof(x)(__inc(x.cond), x.dest)
 inc_args(x::Union{GotoNode,IDGotoNode}) = x
@@ -1248,7 +1251,7 @@ end
 inc_args(x::UpsilonNode) = isdefined(x, :val) ? UpsilonNode(__inc(x.val)) : x
 
 __inc(x::Argument) = Argument(x.n + 1)
-__inc(x) = x
+__inc(@nospecialize(x)) = x
 
 """
     make_ad_stmts!(inst::NewInstruction, line::ID, info::ADInfo)::ADStmtInfo
@@ -1425,14 +1428,16 @@ end
 make_ad_stmts!(stmt::QuoteNode, line::ID, info::ADInfo) = const_ad_stmt(stmt, line, info)
 
 # Literal constant.
-make_ad_stmts!(stmt, line::ID, info::ADInfo) = const_ad_stmt(stmt, line, info)
+function make_ad_stmts!(@nospecialize(stmt), line::ID, info::ADInfo)
+    return const_ad_stmt(stmt, line, info)
+end
 
 """
     const_ad_stmt(stmt, line::ID, info::ADInfo)
 
 Implementation of `make_ad_stmts!` used for constants.
 """
-function const_ad_stmt(stmt, line::ID, info::ADInfo)
+function const_ad_stmt(@nospecialize(stmt), line::ID, info::ADInfo)
     return ad_stmt_info(line, nothing, const_codual_stmt(stmt, info), nothing)
 end
 
@@ -1442,7 +1447,7 @@ end
 Returns a `:call` expression which will return a `CoDual` whose primal is `stmt`, and whose
 tangent is whatever `uninit_tangent` returns.
 """
-function const_codual_stmt(stmt, info::ADInfo)
+function const_codual_stmt(@nospecialize(stmt), info::ADInfo)
     v = get_const_primal_value(stmt)
     if safe_for_literal(v)
         return Expr(:call, uninit_fcodual, v)
@@ -1458,13 +1463,13 @@ Build a `CoDual` from `stmt`, with zero / uninitialised fdata. If the resulting 
 a bits type, then it is returned. If it is not, then the CoDual is put into shared data,
 and the ID associated to it in the forwards- and reverse-passes returned.
 """
-function const_codual(stmt, info::ADInfo)
+function const_codual(@nospecialize(stmt), info::ADInfo)
     v = get_const_primal_value(stmt)
     x = uninit_fcodual(v)
     return safe_for_literal(v) ? x : add_data!(info, x)
 end
 
-function safe_for_literal(v)
+function safe_for_literal(@nospecialize(v))
     v isa Expr && v.head === :boundscheck && return true
     v isa String && return true
     v isa Type && return true
@@ -1473,9 +1478,11 @@ function safe_for_literal(v)
     return false
 end
 
-inc_or_const(stmt, info::ADInfo) = is_active(stmt) ? __inc(stmt) : const_codual(stmt, info)
+function inc_or_const(@nospecialize(stmt), info::ADInfo)
+    return is_active(stmt) ? __inc(stmt) : const_codual(stmt, info)
+end
 
-function inc_or_const_stmt(stmt, info::ADInfo)
+function inc_or_const_stmt(@nospecialize(stmt), info::ADInfo)
     return if is_active(stmt)
         Expr(:call, identity, __inc(stmt))
     else
@@ -1494,7 +1501,7 @@ function get_const_primal_value(x::GlobalRef)
 end
 get_const_primal_value(x::QuoteNode) = x.value
 get_const_primal_value(x::Expr) = eval(x)
-get_const_primal_value(x) = x
+get_const_primal_value(@nospecialize(x)) = x
 
 # Mooncake does not yet handle `PhiCNode`s. Throw an error if one is encountered.
 function make_ad_stmts!(stmt::Core.PhiCNode, ::ID, ::ADInfo)
@@ -1520,9 +1527,11 @@ function make_ad_stmts!(stmt::Expr, line::ID, info::ADInfo)
     is_invoke = Meta.isexpr(stmt, :invoke)
     if Meta.isexpr(stmt, :call) || is_invoke
 
-        # Find the types of all arguments to this call / invoke.
-        args = ((is_invoke ? stmt.args[2:end] : stmt.args)...,)
-        arg_types = map(arg -> get_primal_type(info, arg), args)
+        # Find the types of all arguments to this call / invoke. Statements differ in the
+        # number and types of their arguments, so keep both in a `Vector{Any}`: a tuple
+        # makes Julia compile this transform again for each new combination.
+        args = is_invoke ? stmt.args[2:end] : stmt.args
+        arg_types = Any[get_primal_type(info, arg) for arg in args]
 
         # Special case: if the result of a call to getfield is un-used, then leave the
         # primal statement alone (just increment arguments as usual). This was causing
@@ -1535,7 +1544,9 @@ function make_ad_stmts!(stmt::Expr, line::ID, info::ADInfo)
         # This might need to be generalised to more things than just `getfield`, but at the
         # time of writing this comment, it's unclear whether or not this is the case.
         if !is_used(info, line) && get_const_primal_value(args[1]) == getfield
-            fwds = new_inst(Expr(:call, __fwds_pass_no_ad!, map(__inc, args)...))
+            fwds = new_inst(
+                Expr(:call, __fwds_pass_no_ad!, Any[__inc(arg) for arg in args]...)
+            )
             return ad_stmt_info(line, nothing, fwds, nothing)
         end
 
@@ -1581,16 +1592,19 @@ function make_ad_stmts!(stmt::Expr, line::ID, info::ADInfo)
 
         # Make arguments to rrule call. Things which are not already CoDual must be made so.
         codual_args = IDInstPair[]
-        codual_arg_ids = map(args) do arg
-            is_active(arg) && return __inc(arg)
-            id = ID()
-            push!(codual_args, (id, new_inst(inc_or_const_stmt(arg, info))))
-            return id
+        rule_call = Expr(:call, rule_ref)
+        for arg in args
+            if is_active(arg)
+                push!(rule_call.args, __inc(arg))
+            else
+                id = ID()
+                push!(codual_args, (id, new_inst(inc_or_const_stmt(arg, info))))
+                push!(rule_call.args, id)
+            end
         end
 
         # Make call to rule.
         rule_call_id = ID()
-        rule_call = Expr(:call, rule_ref, codual_arg_ids...)
 
         # Extract the output-codual from the returned tuple.
         raw_output_id = ID()
@@ -1667,26 +1681,22 @@ function make_ad_stmts!(stmt::Expr, line::ID, info::ADInfo)
             # If the corresponding value in the primal IR is not an Argument / SSA (e.g. it
             # is a literal, a `QuoteNode`, or a `GlobalRef`), do nothing as we do not track
             # gradients w.r.t. it.
-            tmp = map(enumerate(args)) do (n, arg)
-                rev_data_id = get_rev_data_id(info, arg)
+            rvs = IDInstPair[rdata_output, zero_rdata_ref, call_pullback]
+            for n in eachindex(args)
+                rev_data_id = get_rev_data_id(info, args[n])
 
                 # If arg is not an SSA / Argument, then no rdata ref to inc.
-                rev_data_id === nothing && return nothing
+                rev_data_id === nothing && continue
 
                 # Extract rdata from result of calling pullback.
                 rdata_inc_id = ID()
                 rdata_inc_expr = Expr(:call, getfield, call_pullback_id, n)
-                rdata_inc = (rdata_inc_id, new_inst(rdata_inc_expr))
+                push!(rvs, (rdata_inc_id, new_inst(rdata_inc_expr)))
 
                 # Construct statements to increment ref.
-                return vcat(rdata_inc, increment_ref_stmts(rev_data_id, rdata_inc_id))
+                append!(rvs, increment_ref_stmts(rev_data_id, rdata_inc_id))
             end
-
-            # Concatenate all statements, and return them.
-            vcat(
-                IDInstPair[rdata_output, zero_rdata_ref, call_pullback],
-                reduce(vcat, filter(x -> !(x === nothing), tmp); init=IDInstPair[]),
-            )
+            rvs
         end
         return ad_stmt_info(line, comms_id, fwds, rvs_pass)
 
@@ -1762,7 +1772,7 @@ function increment_ref_stmts(ref_id::ID, inc_data)::Vector{IDInstPair}
 end
 
 is_active(::Union{Argument,ID}) = true
-is_active(::Any) = false
+is_active(@nospecialize(x)) = false
 
 """
     pullback_type(Trule, arg_types)
@@ -1770,7 +1780,8 @@ is_active(::Any) = false
 Get a bound on the pullback type, given a rule and associated primal types.
 """
 function pullback_type(Trule, arg_types)
-    T = Core.Compiler.return_type(Tuple{Trule,map(fcodual_type, arg_types)...})
+    codual_types = Any[fcodual_type(P) for P in arg_types]
+    T = Core.Compiler.return_type(Tuple{Trule,codual_types...})
     return T <: Tuple ? _pullback_type(T) : Any
 end
 
@@ -2236,9 +2247,10 @@ function _generate_ir(
     # For each primal block, translate all statements. Running this will, in general, push
     # items to `info.shared_data_pairs`.
     ad_stmts_blocks = map(primal_blocks) do primal_blk
-        ids = primal_blk.inst_ids
-        primal_stmts = map(x -> x.stmt, primal_blk.insts)
-        return (primal_blk.id, make_ad_stmts!.(primal_stmts, ids, Ref(info)))
+        ad_stmts = map(primal_blk.insts, primal_blk.inst_ids) do inst, id
+            return make_ad_stmts!(inst.stmt, id, info)::ADStmtInfo
+        end
+        return (primal_blk.id, ad_stmts)
     end
 
     # Make shared data, and construct the IR for the forwards-pass and pullback.
