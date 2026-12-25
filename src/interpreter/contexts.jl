@@ -186,3 +186,101 @@ end
 
 _is_primitive(::Type{MinimalCtx}, args...) = false
 _is_primitive(::Type{DefaultCtx}, args...) = _is_primitive(MinimalCtx, args...)
+
+"""
+    PrimitiveDeclarations()
+
+An index of the methods of `_is_primitive`: the signatures that each covers, by the name of
+the type of its function. `others` holds those that name no single type, such as
+`Tuple{Type{<:Array},Vararg}` or `Tuple{Core.Builtin,Vararg}`.
+
+The methods of `_is_primitive` differ in their last argument alone, a `Type{<:Tuple{...}}`,
+which Julia's method table cannot split on. Dispatch on a new signature therefore compares it
+with every declaration. The index finds the few that can cover it, so that dispatch runs for
+those calls only (see `is_covered`).
+
+An index holds the methods of all worlds. One that a given world does not see costs a dispatch
+there, and leaves the answer of `is_primitive` as it is.
+"""
+struct PrimitiveDeclarations
+    by_function::IdDict{Core.TypeName,Vector{Any}}
+    others::Vector{Any}
+end
+
+function PrimitiveDeclarations()
+    declarations = PrimitiveDeclarations(IdDict{Core.TypeName,Vector{Any}}(), Any[])
+    table = @static if VERSION >= v"1.12-"
+        Core.methodtable
+    else
+        typeof(_is_primitive).name.mt
+    end
+    Base.visit(Base.Fix1(add_declaration!, declarations), table)
+    return declarations
+end
+
+# The methods of `_is_primitive` that answer for the signatures without a declaration.
+const FALLBACK_SIGNATURES = (
+    Tuple{typeof(_is_primitive),Type{MinimalCtx},Vararg},
+    Tuple{typeof(_is_primitive),Type{DefaultCtx},Vararg},
+)
+
+function add_declaration!(declarations::PrimitiveDeclarations, method::Method)
+    parameters = Base.unwrap_unionall(method.sig).parameters
+    parameters[1] === typeof(_is_primitive) || return nothing
+    method.sig in FALLBACK_SIGNATURES && return nothing
+    covered, name = Any, nothing
+    if length(parameters) == 4 && !Base.isvarargtype(parameters[4])
+        covered = Base.rewrap_unionall(parameters[4], method.sig)
+        name = function_name(function_type(type_parameter(parameters[4])))
+    end
+    list = if name === nothing
+        declarations.others
+    else
+        get!(() -> Any[], declarations.by_function, name)
+    end
+    push!(list, covered)
+    return nothing
+end
+
+# The bound of `T` in a `Type{T}` or `Type{<:T}`.
+function type_parameter(@nospecialize(type))
+    type = Base.unwrap_unionall(type)
+    Base.isType(type) || return Any
+    T = type.parameters[1]
+    return T isa TypeVar ? T.ub : T
+end
+
+# The type of the function in a signature, without its `where` parameters. `Any` if unknown.
+function function_type(@nospecialize(sig))
+    sig = Base.unwrap_unionall(sig)
+    sig isa DataType && sig <: Tuple && !isempty(sig.parameters) || return Any
+    F = sig.parameters[1]
+    return Base.unwrap_unionall(F isa TypeVar ? F.ub : F)
+end
+
+# The name that every subtype of `F` other than a `Union` has, if there is one. A type of types
+# has none: `Type{Int} <: DataType`.
+function function_name(@nospecialize(F))
+    return F isa DataType && !isabstracttype(F) && !(F <: Type) ? F.name : nothing
+end
+
+"""
+    is_covered(declarations::PrimitiveDeclarations, sig)
+
+Whether a method of `_is_primitive` can apply to `sig` in some context, mode and world, apart
+from the two that answer for the signatures without a declaration.
+"""
+function is_covered(declarations::PrimitiveDeclarations, @nospecialize(sig))
+    F = function_type(sig)
+    (F isa Union || F === Union{}) && return true # has the names of all its members
+    query = Type{sig}
+    for covered in declarations.others
+        query <: covered && return true
+    end
+    name = function_name(F)
+    name === nothing && return false
+    for covered in get(declarations.by_function, name, ())
+        query <: covered && return true
+    end
+    return false
+end

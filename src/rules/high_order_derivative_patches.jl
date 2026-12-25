@@ -199,7 +199,9 @@ function _compile_for_rule_locked(
     # rvs_dc) and later call _for_rule_cached_dual must use _copy to get fresh Stacks
     # and a new independent tangent — do not reuse these objects directly.
     fwd_dc, rvs_dc, raw_rule_tangent = let
-        interp_forward = MooncakeInterpreter(C, ForwardMode; world=interp.world)
+        interp_forward = MooncakeInterpreter(
+            C, ForwardMode; world=interp.world, declarations=interp.declarations
+        )
         optimized_fwd_ir = optimise_ir!(dri.fwd_ir; interp=interp_forward)
         optimized_rvs_ir = optimise_ir!(dri.rvs_ir; interp=interp_forward)
         fwd_oc = misty_closure(dri.fwd_ret_type, optimized_fwd_ir, dri.shared_data...)
@@ -357,7 +359,7 @@ function frule!!(dynamic::Dual{<:DynamicDerivedRule}, args::Vararg{Dual,N}) wher
             cached = @lock dynamic_rule.lock get(dynamic_rule.cache, key, nothing)
             if cached === nothing
                 interp = get_interpreter(ReverseMode, dynamic_rule.world)
-                if is_primitive(DefaultCtx, ReverseMode, sig, interp.world)
+                if is_primitive(interp, ReverseMode, sig)
                     rule = build_rrule(
                         interp,
                         sig;
@@ -451,7 +453,7 @@ end
 function compile_for_rule(f, x...; debug_mode::Bool=false)
     sig = _typeof((f, x...))
     interp = get_interpreter(ReverseMode)
-    if is_primitive(DefaultCtx, ReverseMode, sig, interp.world)
+    if is_primitive(interp, ReverseMode, sig)
         return DerivedFoRRule{Nothing}(nothing)
     end
     rule, _, _, rule_tangent = _compile_for_rule(interp, sig, sig, debug_mode)

@@ -41,7 +41,8 @@ function _dual_mc(p::MistyClosure)
     else
         mc_world = UInt(p.oc.world)
     end
-    interp = MooncakeInterpreter(DefaultCtx, ForwardMode; world=mc_world)
+    declarations = get_interpreter(ForwardMode).declarations
+    interp = MooncakeInterpreter(DefaultCtx, ForwardMode; world=mc_world, declarations)
     return build_frule(interp, p; skip_world_age_check=true)
 end
 
