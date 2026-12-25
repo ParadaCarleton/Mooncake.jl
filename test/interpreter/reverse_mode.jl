@@ -193,6 +193,29 @@ stale_rvs_dyn(x) = (STALE_RVS_FNS[1])(x)
         @test Mooncake.inc_args(nothing) === nothing
         @test Mooncake.inc_args(GlobalRef(Base, :sin)) == GlobalRef(Base, :sin)
     end
+    # The arguments of a statement have many types. A helper that specializes on them compiles
+    # again for each new type, which makes the build of a first rule slow.
+    @testset "$f compiles once for all argument types" for (f, leading...) in Any[
+        (Mooncake.__inc,),
+        (Mooncake.is_active,),
+        (Mooncake.get_const_primal_value,),
+        (Mooncake.safe_for_literal,),
+        (Mooncake._lookup, Dict{ID,ID}()),
+        (Mooncake._to_ssas, Dict{ID,SSAValue}()),
+        (Mooncake._find_id_uses!, Dict{ID,Bool}()),
+        (Mooncake._mark_used!, Dict{ID,Bool}()),
+        (Mooncake.add_data!, SharedDataPairs()),
+    ]
+        unseen_types = Any[Val(gensym()) for _ in 1:4]
+        method = which(f, typeof((leading..., unseen_types[1])))
+        n_specializations() = count(Returns(true), Base.specializations(method))
+        f(leading..., unseen_types[1])
+        n_after_first = n_specializations()
+        for x in unseen_types
+            f(leading..., x)
+        end
+        @test n_specializations() == n_after_first
+    end
     @testset "make_ad_stmts!" begin
 
         # Set up ADInfo -- this state is required by `make_ad_stmts!`, and the

@@ -288,19 +288,21 @@ intrinsic calls using dispatch in a type-stable way. See [`IntrinsicsWrappers`](
 more context.
 """
 function intrinsic_to_function(inst)
-    return Meta.isexpr(inst, :call) ? Expr(:call, lift_intrinsic(inst.args...)...) : inst
-end
-
-lift_intrinsic(x...) = x
-lift_intrinsic(x::GlobalRef, args...) = lift_intrinsic(getglobal(x.mod, x.name), args...)
-function lift_intrinsic(x::Core.IntrinsicFunction, v, args...)
-    if x === cglobal
-        return IntrinsicsWrappers.__cglobal, __extract_foreigncall_name(v), args...
-    else
-        return IntrinsicsWrappers.translate(Val(x)), v, args...
+    Meta.isexpr(inst, :call) || return inst
+    args = copy(inst.args)
+    f = args[1]
+    f isa GlobalRef && (f = getglobal(f.mod, f.name))
+    args[1] = f
+    if f === cglobal
+        args[1] = IntrinsicsWrappers.__cglobal
+        args[2] = __extract_foreigncall_name(args[2])
+    elseif f isa Core.IntrinsicFunction
+        args[1] = IntrinsicsWrappers.translate(Val(f))
+    elseif f === Core._apply_iterate
+        args[1] = _apply_iterate_equivalent
     end
+    return Expr(:call, args...)
 end
-lift_intrinsic(::typeof(Core._apply_iterate), args...) = _apply_iterate_equivalent, args...
 
 """
     lift_getfield_and_others(inst)
@@ -337,7 +339,7 @@ end
 
 __get_arg(x::GlobalRef) = getglobal(x.mod, x.name)
 __get_arg(x::QuoteNode) = x.value
-__get_arg(x) = x
+__get_arg(@nospecialize(x)) = x
 
 # memoryrefget and memoryrefset! were introduced in 1.11.
 @static if VERSION >= v"1.11-"
