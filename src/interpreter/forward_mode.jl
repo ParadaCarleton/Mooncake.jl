@@ -70,12 +70,12 @@ function build_frule(
 end
 
 function _build_frule(
-    interp::MooncakeInterpreter{C},
+    interp::MooncakeInterpreter,
     sig_or_mi;
     debug_mode=false,
     silence_debug_messages=true,
     skip_world_age_check=false,
-) where {C}
+)
     @nospecialize sig_or_mi
 
     # To avoid segfaults, ensure that we bail out if the interpreter's world age is greater
@@ -96,7 +96,7 @@ function _build_frule(
 
     # If we have a hand-coded rule, just use that.
     sig = _get_sig(sig_or_mi)
-    if is_primitive(C, ForwardMode, sig, interp.world)
+    if is_primitive(interp, ForwardMode, sig)
         rule = build_primitive_frule(sig)
         return debug_mode ? DebugFRule(rule) : rule
     end
@@ -508,7 +508,7 @@ function modify_fwd_ad_stmts!(
         end
 
         interp = info.interp
-        if is_primitive(context_type(interp), ForwardMode, sig, interp.world)
+        if is_primitive(interp, ForwardMode, sig)
             rule = build_primitive_frule(sig)
             if safe_for_literal(rule)
                 replace_call!(dual_ir, ssa, Expr(:call, rule, dual_args...))
@@ -656,11 +656,9 @@ function dual_ret_type(primal_ir::IRCode)
     return dual_type(compute_ir_rettype(primal_ir))
 end
 
-function frule_type(
-    interp::MooncakeInterpreter{C}, mi::CC.MethodInstance; debug_mode
-) where {C}
+function frule_type(interp::MooncakeInterpreter, mi::CC.MethodInstance; debug_mode)
     sig = _get_sig(mi)
-    if is_primitive(C, ForwardMode, sig, interp.world)
+    if is_primitive(interp, ForwardMode, sig)
         # Build the rule to obtain its concrete type. For non-singleton primitive rules
         # (e.g. NfwdMooncake.Rule) this allocates a throwaway instance; the cost is compile-
         # time only and does not affect hot-path performance.

@@ -186,13 +186,13 @@ function primitive_dispatch_note(mode::Symbol, sig::Type)::String
 end
 
 function primitive_inspection(
-    interp::MooncakeInterpreter{C},
+    interp::MooncakeInterpreter,
     mode::Symbol,
     interp_mode::Type{<:Union{ForwardMode,ReverseMode}},
     sig::Type,
     world::UInt,
-) where {C}
-    if is_primitive(C, interp_mode, sig, interp.world)
+)
+    if is_primitive(interp, interp_mode, sig)
         return IRInspection(
             mode,
             sig,

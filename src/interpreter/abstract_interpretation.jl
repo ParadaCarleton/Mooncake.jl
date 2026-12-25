@@ -51,6 +51,8 @@ struct MooncakeInterpreter{C,M<:Mode} <: CC.AbstractInterpreter
     oc_cache::Dict{ClosureCacheKey,Any}
     # The world `oc_cache` is keyed on; interpreters sharing both caches share it.
     cache_world::UInt
+    # Holds each primitive declared up to `world`.
+    declarations::PrimitiveDeclarations
     function MooncakeInterpreter(
         ::Type{C},
         ::Type{M};
@@ -62,6 +64,7 @@ struct MooncakeInterpreter{C,M<:Mode} <: CC.AbstractInterpreter
         code_cache::MooncakeCache=MooncakeCache(),
         oc_cache::Dict{ClosureCacheKey,Any}=Dict{ClosureCacheKey,Any}(),
         cache_world::UInt=world,
+        declarations::PrimitiveDeclarations=PrimitiveDeclarations(),
     ) where {C,M<:Mode}
         ip = new{C,M}(
             meta,
@@ -72,6 +75,7 @@ struct MooncakeInterpreter{C,M<:Mode} <: CC.AbstractInterpreter
             code_cache,
             oc_cache,
             cache_world,
+            declarations,
         )
         tts = Any[
             Tuple{typeof(sum),Tuple{Int}},
@@ -108,6 +112,19 @@ end
 MooncakeInterpreter(M::Type{<:Mode}) = MooncakeInterpreter(DefaultCtx, M)
 
 context_type(::MooncakeInterpreter{C}) where {C} = C
+
+"""
+    is_primitive(interp::MooncakeInterpreter, mode::Type{<:Mode}, sig)
+
+The answer of `is_primitive` in the context and world of `interp`. It dispatches only if a
+declaration covers `sig`: a call site is rarely a primitive, and dispatch on a signature that
+Julia has not met before is slow (see `PrimitiveDeclarations`).
+"""
+function is_primitive(
+    interp::MooncakeInterpreter{C}, mode::Type{<:Mode}, @nospecialize(sig)
+) where {C}
+    return is_covered(interp.declarations, sig) && is_primitive(C, mode, sig, interp.world)
+end
 
 CC.InferenceParams(interp::MooncakeInterpreter) = interp.inf_params
 CC.OptimizationParams(interp::MooncakeInterpreter) = interp.opt_params
@@ -264,7 +281,7 @@ function abstract_call_gf_by_type(
     if !isa(matches, Core.Compiler.FailedMethodMatch)
         (; valid_worlds, applicable) = matches
         # For applicable method matches in IR, we need to check if any of them is a primitive.
-        any_prim = any_matches_primitive(applicable, C, M, interp.world)
+        any_prim = any_matches_primitive(interp, applicable)
         if any_prim || may_match_primitive(C, M, atype)
             # A primitive already has a hand-written `rrule!!`, so Mooncake does not need
             # to inspect its body when differentiating. The only thing we need here is the
@@ -345,14 +362,14 @@ end
 # bypasses the rule silently, unless `may_match_primitive` returns true for it.
 may_match_primitive(C, M, sig) = false
 
-function any_matches_primitive(applicable, C, M, world)
+function any_matches_primitive(interp::MooncakeInterpreter{C,M}, applicable) where {C,M}
     for app in applicable
         if VERSION < v"1.12-"
             sig = app.spec_types
         else
             sig = app.match.spec_types
         end
-        if is_primitive(C, M, sig, world)
+        if is_primitive(interp, M, sig)
             return true
         end
     end
@@ -555,7 +572,12 @@ function successor_interpreter(old::MooncakeInterpreter{C,M}) where {C,M}
             filter!(p -> p.second.max_world == typemax(UInt), cache.roots)
             filter!(p -> haskey(cache.roots, p.first), old.oc_cache)
             return MooncakeInterpreter(
-                C, M; code_cache=cache, oc_cache=old.oc_cache, cache_world=old.cache_world
+                C,
+                M;
+                code_cache=cache,
+                oc_cache=old.oc_cache,
+                cache_world=old.cache_world,
+                declarations=old.declarations,
             )
         end
         GLOBAL_CACHE_STAMPS[M] = stamp
@@ -593,7 +615,9 @@ function get_interpreter(mode::Type{<:Mode}, world::UInt)
     return lock(MOONCAKE_INFERENCE_LOCK) do
         current = get_interpreter(mode)
         world == current.world && return current
-        world < current.cache_world && return MooncakeInterpreter(DefaultCtx, mode; world)
+        declarations = current.declarations
+        world < current.cache_world &&
+            return MooncakeInterpreter(DefaultCtx, mode; world, declarations)
         return MooncakeInterpreter(
             DefaultCtx,
             mode;
@@ -601,6 +625,7 @@ function get_interpreter(mode::Type{<:Mode}, world::UInt)
             code_cache=current.code_cache,
             oc_cache=current.oc_cache,
             cache_world=current.cache_world,
+            declarations,
         )
     end
 end

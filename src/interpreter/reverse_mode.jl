@@ -1553,9 +1553,7 @@ function make_ad_stmts!(stmt::Expr, line::ID, info::ADInfo)
         # Construct signature, and determine how the rrule is to be computed.
         sig = Tuple{arg_types...}
         interp = info.interp
-        is_primitive_call = is_primitive(
-            context_type(interp), ReverseMode, sig, interp.world
-        )
+        is_primitive_call = is_primitive(interp, ReverseMode, sig)
         raw_rule = if is_primitive_call
             build_primitive_rrule(sig) # intrinsic / builtin / thing we provably have rule for
         elseif is_invoke
@@ -2051,12 +2049,12 @@ function build_rrule(
 end
 
 function _build_rrule(
-    interp::MooncakeInterpreter{C},
+    interp::MooncakeInterpreter,
     sig_or_mi;
     debug_mode=false,
     silence_debug_messages=true,
     skip_world_age_check=false,
-) where {C}
+)
     @nospecialize sig_or_mi
 
     build_rrule_checks(
@@ -2065,7 +2063,7 @@ function _build_rrule(
 
     # If we have a hand-coded rule, just use that.
     sig = _get_sig(sig_or_mi)
-    if is_primitive(C, ReverseMode, sig, interp.world)
+    if is_primitive(interp, ReverseMode, sig)
         rule = build_primitive_rrule(sig)
         return (debug_mode ? DebugRRule(rule) : rule)
     end
@@ -2994,15 +2992,15 @@ end
 end
 
 """
-    rule_type(interp::MooncakeInterpreter{C}, sig_or_mi; debug_mode) where {C}
+    rule_type(interp::MooncakeInterpreter, sig_or_mi; debug_mode)
 
 Compute the concrete type of the rule that will be returned from `build_rrule`. This is
 important for performance in dynamic dispatch, and to ensure that recursion works
 properly.
 """
-function rule_type(interp::MooncakeInterpreter{C}, sig_or_mi; debug_mode) where {C}
+function rule_type(interp::MooncakeInterpreter, sig_or_mi; debug_mode)
     sig = _get_sig(sig_or_mi)
-    if is_primitive(C, ReverseMode, sig, interp.world)
+    if is_primitive(interp, ReverseMode, sig)
         # Build the rule to obtain its concrete type. For non-singleton primitive rules
         # (e.g. NfwdMooncake.RRule) this allocates a throwaway instance; the cost is compile-
         # time only and does not affect hot-path performance.
