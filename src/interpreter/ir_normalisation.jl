@@ -53,7 +53,8 @@ end
 
 function foreignglobal_to_call(x)
     Meta.isexpr(x, :foreignglobal) || return x
-    name = __extract_foreigncall_name(only(x.args))
+    # Julia 1.14 may add the owning method after the name (JuliaLang/julia#65780).
+    name = __extract_foreigncall_name(first(x.args))
     return Expr(:call, IntrinsicsWrappers.__cglobal, name)
 end
 
@@ -179,13 +180,23 @@ function foreigncall_to_call(inst, sp_map::Dict{Symbol,CC.VarState})
         RT = Val(interpolate_sparams(args[2], sp_map))
         AT = (map(x -> Val(interpolate_sparams(x, sp_map)), args[3])...,)
         nreq = Val(args[4])
-        calling_convention = Val(args[5] isa QuoteNode ? args[5].value : args[5])
+        calling_convention = Val(foreigncall_convention(args[5]))
         x = args[6:end]
         return Expr(:call, _foreigncall_, name, RT, AT, nreq, calling_convention, x...)
     else
         return inst
     end
 end
+
+"""
+    foreigncall_convention(x)
+
+The calling convention that the fifth argument of a `:foreigncall` holds. Since
+JuliaLang/julia#65780 (Julia 1.14) that argument is `svec(owner, id, convention)`.
+"""
+foreigncall_convention(x) = x
+foreigncall_convention(x::QuoteNode) = foreigncall_convention(x.value)
+foreigncall_convention(x::Core.SimpleVector) = x[3]
 
 # Copied from Umlaut.jl.
 __extract_foreigncall_name(x::Symbol) = Val(x)

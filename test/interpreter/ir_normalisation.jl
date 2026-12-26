@@ -46,6 +46,18 @@
         call = Mooncake.foreigncall_to_call(foreigncall, sp_map)
         @test Meta.isexpr(call, :call)
         @test call.args[1] == Mooncake._foreigncall_
+
+        # Since JuliaLang/julia#65780 the convention stands behind the owning method.
+        owner = first(methods(TestResources.simple_foreigncall_tester))
+        for convention in (:ccall, (:ccall, 0x0000, false))
+            @test Mooncake.foreigncall_convention(QuoteNode(convention)) === convention
+            @test Mooncake.foreigncall_convention(
+                QuoteNode(Core.svec(owner, 1, convention))
+            ) === convention
+            owned = copy(foreigncall)
+            owned.args[5] = QuoteNode(Core.svec(owner, 1, convention))
+            @test Mooncake.foreigncall_to_call(owned, sp_map).args[6] === Val(convention)
+        end
     end
     @testset "foreignglobal_to_call" begin
         foreignglobal = Expr(:foreignglobal, Expr(:tuple, QuoteNode(:jl_n_threads)))
@@ -53,6 +65,9 @@
         @test Meta.isexpr(call, :call)
         @test call.args[1] === Mooncake.IntrinsicsWrappers.__cglobal
         @test call.args[1](call.args[2]) === cglobal(:jl_n_threads)
+        owner = first(methods(TestResources.simple_foreigncall_tester))
+        owned = Expr(:foreignglobal, foreignglobal.args[1], QuoteNode(Core.svec(owner, 1)))
+        @test Mooncake.foreignglobal_to_call(owned) == call
     end
     @testset "static_parameter_to_value" begin
         sptype = if applicable(CC.VarState, Core.Const(:value), false)
