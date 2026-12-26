@@ -1,5 +1,6 @@
 module WorldCarryFixtures
 using Mooncake
+using Mooncake: NoTangent
 @noinline leaf(x) = x + 1
 @noinline middle(x) = leaf(x) * 2
 top(x) = middle(x) + 1
@@ -10,6 +11,13 @@ overlaid_top(x) = overlaid(x) * 2
 @noinline stale_leaf(x) = 5x
 stale_top(x) = stale_leaf(x) * 2
 plain(x) = 2x
+struct Scale
+    factor::Vector{Float64}
+end
+struct Scaled
+    scale::Scale
+end
+(scaled::Scaled)(x) = scaled.scale.factor[1] * x
 end
 
 # The primal and derivative at `x` of `f`, from a rule requested now in each mode.
@@ -95,6 +103,33 @@ end
                 WorldCarryFixtures, :(Mooncake.@mooncake_overlay overlaid(x::Float64) = 10x)
             )
             @test world_carry_forward(WorldCarryFixtures.overlaid_top, 2.0) == (40.0, 20.0)
+        end
+
+        @testset "deleting an extension method derives a new rule" begin
+            scaled = WorldCarryFixtures.Scaled(WorldCarryFixtures.Scale([3.0]))
+            scale_type = Type{WorldCarryFixtures.Scale}
+            @test world_carry_reverse(scaled, 2.0) == (6.0, 3.0)
+            Core.eval(
+                WorldCarryFixtures, :(Mooncake.tangent_type(::Type{Scale}) = NoTangent)
+            )
+            @test Mooncake.tangent_type(typeof(scaled)) == Mooncake.NoTangent
+            @test world_carry_reverse(scaled, 2.0) == (6.0, 3.0)
+            Base.delete_method(which(Mooncake.tangent_type, Tuple{Type{WorldCarryFixtures.Scale}}))
+            @test Mooncake.tangent_type(typeof(scaled)) != Mooncake.NoTangent
+            @test world_carry_reverse(scaled, 2.0) == (6.0, 3.0)
+        end
+
+        @testset "deleting an overlay method derives a new rule" begin
+            overlay = only(
+                Base._methods_by_ftype(
+                    Tuple{typeof(WorldCarryFixtures.overlaid),Float64},
+                    Mooncake.mooncake_method_table,
+                    -1,
+                    Base.get_world_counter(),
+                ),
+            ).method
+            Base.delete_method(overlay)
+            @test world_carry_forward(WorldCarryFixtures.overlaid_top, 2.0) == (12.0, 6.0)
         end
 
         @testset "a rule derived by an interpreter of an older world is not served later" begin
